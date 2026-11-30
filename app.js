@@ -2153,14 +2153,40 @@ Created ${newSubjects.length} customized subjects for you.`);
     function queueCloudSync() {
       if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
       syncDebounceTimer = setTimeout(() => {
-        syncToCloudStorage();
+        // A completed push may contain a snapshot from before the latest edit.
+        if (isSyncInFlight) {
+          queueCloudSync();
+          return;
+        }
+        syncToCloudStorage(cloudRevisionFor(appState.syncCode));
       }, 800);
     }
 
     let isSyncInFlight = false;
     let lastSyncState = 'idle';
 
-    async function syncToCloudStorage() {
+    // Kept per tab. A different tab can update localStorage while this tab still has stale data.
+    let cloudBaseline;
+    function cloudRevisionFor(syncCode) {
+      return cloudBaseline?.code === syncCode ? cloudBaseline.revision : undefined;
+    }
+
+    function rememberCloudRevision(code, revision) {
+      if (typeof revision === 'string' && /^[a-f0-9]{64}$/.test(revision)) {
+        cloudBaseline = { code, revision };
+      }
+    }
+
+    async function resolveCloudRevision(syncCode, authToken) {
+      const response = await syncApiRequest('/pull', { sync_code: syncCode, auth_token: authToken });
+      if (response.status === 404) return null;
+      if (!response.ok) throw new Error('Could not obtain current cloud revision');
+      const cloud = await response.json();
+      rememberCloudRevision(syncCode, cloud.revision);
+      return typeof cloud.revision === 'string' ? cloud.revision : null;
+    }
+
+    async function syncToCloudStorage(expectedRevision) {
       if (isSyncInFlight) return { ok: false, busy: true };
       isSyncInFlight = true;
       lastSyncState = 'syncing';
@@ -2175,6 +2201,7 @@ Created ${newSubjects.length} customized subjects for you.`);
       const payload = {
         sync_code: appState.syncCode,
         auth_token: appState.syncAuthKey,
+        expected_revision: expectedRevision,
         data: {
           studentName: appState.studentName || '',
           accountEmail: appState.accountEmail || '',
@@ -2196,9 +2223,22 @@ Created ${newSubjects.length} customized subjects for you.`);
       };
 
       try {
+        if (payload.expected_revision === undefined) {
+          payload.expected_revision = await resolveCloudRevision(payload.sync_code, payload.auth_token);
+        }
+        const fingerprint = window.AttendifyCalc.fingerprintState(structuredClone(payload.data));
         const response = await syncApiRequest('/push', payload);
+        if (response.status === 409) return { ok: false, conflict: true };
+        if (appState.syncCode !== payload.sync_code || appState.syncAuthKey !== payload.auth_token) {
+          return { ok: false, busy: true };
+        }
 
         if (response.ok) {
+          const result = await response.json();
+          if (appState.syncCode !== payload.sync_code || appState.syncAuthKey !== payload.auth_token) {
+            return { ok: false, busy: true };
+          }
+          rememberCloudRevision(payload.sync_code, result.revision);
           appState.lastSyncedAt = Date.now();
           lastSyncState = 'synced';
           try {
@@ -2210,7 +2250,7 @@ Created ${newSubjects.length} customized subjects for you.`);
           updateCloudStatusUI();
           const lastSyncEl = document.getElementById('settingsLastSyncTime');
           if (lastSyncEl) lastSyncEl.textContent = new Date(appState.lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-          return { ok: true };
+          return { ok: true, fingerprint };
         } else {
           lastSyncState = 'error';
           const errData = await response.json().catch(() => ({}));
@@ -2242,7 +2282,7 @@ Created ${newSubjects.length} customized subjects for you.`);
       }
 
       try {
-        const res = await syncToCloudStorage();
+        const res = await syncToCloudStorage(cloudRevisionFor(appState.syncCode));
         if (res && res.busy) return;
         if (res && res.ok) {
           notify(`Cloud backup synced.\nYour records are backed up under Code: ${appState.syncCode}`);
@@ -2397,6 +2437,7 @@ Save this code to restore your courses on another phone or computer!`);
           : (existingAuthChoice || 'guest');
         appState.syncCode = code;
         appState.syncAuthKey = key;
+        rememberCloudRevision(code, resJson.revision);
         appState.isSetupCompleted = true;
         appState.lastSyncedAt = Date.now();
         appState.studentName = sanitizeText(cloudData.studentName || '');
@@ -2591,6 +2632,7 @@ Save this code to restore your courses on another phone or computer!`);
               restored.isSetupCompleted = true;
               restored.lastSyncedAt = Date.now();
               appState = restored;
+              rememberCloudRevision(restored.syncCode, cloudJson.revision);
               pulledFromCloud = true;
               applyThemeUI(appState.activeTheme || 'graphite');
               applyPrivacyModeUI();
@@ -2615,7 +2657,7 @@ Save this code to restore your courses on another phone or computer!`);
 
       let syncRes = { ok: pulledFromCloud };
       if (!pulledFromCloud) {
-        syncRes = await syncToCloudStorage();
+        syncRes = await syncToCloudStorage(cloudRevisionFor(appState.syncCode));
       }
       setAccountMessage(
         restoreCloud
@@ -2713,7 +2755,7 @@ Save this code to restore your courses on another phone or computer!`);
             window.location.reload();
           });
         }
-        navigator.serviceWorker.register('./sw.js?v=20261127r18', { updateViaCache: 'none' })
+        navigator.serviceWorker.register('./sw.js?v=20261130r21', { updateViaCache: 'none' })
           .then((reg) => {
             if (reg && typeof reg.update === 'function') reg.update().catch(() => {});
           })

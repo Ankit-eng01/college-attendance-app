@@ -10,7 +10,7 @@
   <meta name="referrer" content="no-referrer">
   
   <!-- SECURITY: CONTENT SECURITY POLICY TO PREVENT ARBITRARY SCRIPT INJECTION -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self' https://br-fancy-block-azi8u9jd-sync.compute.c-3.ap-southeast-1.aws.neon.tech;">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self' https://br-fancy-block-azi8u9jd-sync.compute.c-3.ap-southeast-1.aws.neon.tech;">
 
   <title>Attendify — College Attendance & 75% Tracker</title>
 
@@ -24,6 +24,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
 
+  <link rel="stylesheet" href="timetable-scanner.css?v=17">
   <style>
     /* =====================================================================
        ATTENDIFY DESIGN SYSTEM — UNIFIED TOKENS, LAYOUT & COMPONENTS
@@ -3097,6 +3098,12 @@
         </div>
       </div>
 
+      <div class="tt-scan-actions">
+        <button id="ttScanOpen" type="button" class="btn-quiet" hidden>Scan timetable</button>
+        <button id="ttScanUndo" type="button" class="btn-quiet" hidden>Undo timetable import</button>
+        <span id="ttScanOutcome" role="status"></span>
+      </div>
+
       <div id="ttEmpty" class="subjects-empty-state" style="display:none;" role="region" aria-label="No subjects for the timetable">
         <div class="subjects-empty-inner">
           <div class="subjects-empty-icon" aria-hidden="true">
@@ -4213,9 +4220,49 @@
     </div>
   </div>
 
-  <script src="calc.js?v=20261127r18" defer></script>
-  <script src="app.js?v=20261127r18" defer></script>
-  <script src="offline.js?v=20261127r18" defer></script>
-  <script src="features.js?v=20261127r18" defer></script>
+  <dialog id="ttScanDialog" class="tt-scan-dialog" aria-labelledby="ttScanTitle">
+    <h2 id="ttScanTitle">Timetable scanner</h2>
+    <p id="ttScanPrivacy"></p>
+    <div class="tt-scan-upload">
+      <label>Choose timetable file
+        <input id="ttScanFile" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf" aria-describedby="ttScanLimit">
+      </label>
+      <label hidden>Take a photo
+        <input id="ttScanCamera" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" aria-describedby="ttScanLimit">
+      </label>
+      <small id="ttScanLimit"></small>
+      <div id="ttScanPreview"></div>
+    </div>
+    <div class="tt-scan-actions">
+      <button type="button" id="ttScanStart" class="btn-primary" disabled>Scan timetable</button>
+      <button type="button" id="ttScanCancel" class="btn-quiet">Cancel</button>
+    </div>
+    <progress id="ttScanProgress" aria-label="Scanning timetable" hidden></progress>
+    <p id="ttScanStatus" role="status"></p>
+    <section id="ttScanResults" aria-labelledby="ttScanReview" hidden>
+      <h2 id="ttScanReview">Review weekly classes</h2>
+      <div class="tt-scan-filters">
+        <label>Section <select id="ttScanSection" class="form-inp"></select></label>
+        <label>Batch <select id="ttScanBatch" class="form-inp"></select></label>
+      </div>
+      <div id="ttScanRows"></div>
+      <div class="tt-scan-actions">
+        <label>Import mode
+          <select id="ttScanMode" class="form-inp">
+            <option value="merge">Merge with timetable</option>
+            <option value="replace">Replace weekly timetable</option>
+          </select>
+        </label>
+        <button type="button" id="ttScanImport" class="btn-primary" disabled>Confirm and Import</button>
+      </div>
+      <p id="ttScanIssues" role="status"></p>
+    </section>
+  </dialog>
+
+  <script src="calc.js?v=20261130r20" defer></script>
+  <script src="app.js?v=20261130r21" defer></script>
+  <script src="offline.js?v=20261130r20" defer></script>
+  <script src="features.js?v=20261130r20" defer></script>
+  <script src="timetable-scanner.js?v=176" defer></script>
 </body>
 </html>

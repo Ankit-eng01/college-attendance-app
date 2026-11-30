@@ -7,20 +7,30 @@
 // 4. Non-GET requests: Direct bypass
 // ==========================================================================
 
-const CACHE_NAME = 'attendify-v39-analytics';
+const CACHE_NAME = 'attendify-v45-on-device-scanner';
 
 // Critical core assets to precache on install
 const PRECACHE_ASSETS = [
   './',
   './index.html',
-  './calc.js?v=20261127r18',
+  './calc.js?v=20261130r20',
   './calc.js',
-  './app.js?v=20261127r18',
+  './app.js?v=20261130r21',
   './app.js',
-  './offline.js?v=20261127r18',
+  './offline.js?v=20261130r20',
   './offline.js',
-  './features.js?v=20261127r18',
+  './features.js?v=20261130r20',
   './features.js',
+  './timetable-scanner.js?v=176',
+  './timetable-scanner.css?v=17',
+  './timetable-worker.js?v=2',
+  './timetable-parser.js?v=2',
+  './scanner-assets/tesseract.min.js',
+  './scanner-assets/worker.min.js',
+  './scanner-assets/tesseract-core-lstm.wasm.js',
+  './scanner-assets/tesseract-core-simd-lstm.wasm.js',
+  './scanner-assets/lang/eng.traineddata.gz',
+  './scanner-assets/pdfium.mjs',
   './manifest.json',
   './icon.svg',
   './icon-192.png',
@@ -68,7 +78,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   // B. Cloud API calls (Neon Functions): Network-only, never poisoned in static cache
-  if (url.hostname.includes('neon.tech')) {
+  if (url.origin !== self.location.origin && url.hostname.includes('neon.tech')) {
     event.respondWith(
       fetch(request).catch(() => {
         return new Response(JSON.stringify({ error: 'Network unavailable. Running in offline mode.' }), {
@@ -85,14 +95,19 @@ self.addEventListener('fetch', (event) => {
   if (request.mode === 'navigate' || request.destination === 'document') {
     event.respondWith(
       fetch(request.url, { cache: 'no-cache', credentials: 'same-origin' })
-        .then((networkResponse) => {
+        .then(async (networkResponse) => {
           if (networkResponse && networkResponse.status === 200) {
             const copy = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => {
               cache.put(request, copy);
             });
+            return networkResponse;
           }
-          return networkResponse;
+          const cached = await caches.match(request);
+          if (cached) return cached;
+          const fallback = await caches.match('./index.html');
+          if (fallback) return fallback;
+          return caches.match('./');
         })
         .catch(async () => {
           const cached = await caches.match(request);
@@ -102,6 +117,14 @@ self.addEventListener('fetch', (event) => {
           return caches.match('./');
         })
     );
+    return;
+  }
+
+  // Versioned scanner assets come from the same origin and are ready offline after precaching.
+  if (url.origin === self.location.origin &&
+      (url.pathname.startsWith(new URL('./scanner-assets/', self.location.href).pathname) ||
+       ['/timetable-worker.js', '/timetable-parser.js'].some((name) => url.pathname.endsWith(name)))) {
+    event.respondWith(caches.match(request).then((cached) => cached || fetch(request)));
     return;
   }
 
