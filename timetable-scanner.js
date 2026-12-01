@@ -19,6 +19,8 @@
     let duplicates = 0;
     const key = (row) => JSON.stringify([row.day, row.subjectId || fold(row.subjectName),
       row.start, row.end, row.classType, row.recurrence, row.cancelled, row.holiday]);
+    const occurrenceKey = (row) => JSON.stringify([row.day, row.subjectId || fold(row.subjectName),
+      row.start, row.end, row.recurrence, row.cancelled, row.holiday]);
     const currentByKey = new Map(current.map((row) => [key(row), row]));
     const selected = draft.filter((row) => row.include);
     if (!selected.length) errors.push('Select at least one class.');
@@ -47,9 +49,9 @@
         continue;
       }
       const entryKey = key(entry);
-      const duplicate = schedule.some((item) => key(item) === entryKey ||
+      const duplicate = schedule.some((item) => occurrenceKey(item) === occurrenceKey(entry) ||
         ((!item.subjectId || !entry.subjectId) && fold(item.subjectName) === fold(entry.subjectName) &&
-          key({ ...item, subjectId: entry.subjectId }) === entryKey));
+          occurrenceKey({ ...item, subjectId: entry.subjectId }) === occurrenceKey(entry)));
       if (duplicate) {
         duplicates++;
         continue;
@@ -67,8 +69,43 @@
     return { schedule, errors, added, duplicates };
   }
 
+  async function scanLocally(documentFile, signal, createWorker = () => new Worker('timetable-worker.js?v=5')) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      signal.throwIfAborted();
+      const result = await new Promise((resolve, reject) => {
+        let worker;
+        try { worker = createWorker(); }
+        catch (error) { resolve({ error: error.message, retryable: true }); return; }
+
+        let finished = false;
+        function finish(callback, value) {
+          if (finished) return;
+          finished = true;
+          signal.removeEventListener('abort', abort);
+          worker.onmessage = worker.onerror = worker.onmessageerror = null;
+          worker.terminate();
+          callback(value);
+        }
+        function abort() { finish(reject, signal.reason); }
+        function crashed() { finish(resolve, { error: 'The offline scanner stopped. Try again or enter the classes manually.', retryable: true }); }
+
+        signal.addEventListener('abort', abort, { once: true });
+        worker.onmessage = ({ data }) => finish(resolve, data);
+        worker.onerror = worker.onmessageerror = crashed;
+        if (signal.aborted) abort();
+        else {
+          try { worker.postMessage({ file: documentFile }); }
+          catch (_) { crashed(); }
+        }
+      });
+
+      if (result?.result) return result.result;
+      if (!result?.retryable || attempt === 1) throw new Error(result?.error || 'Could not read the timetable.');
+    }
+  }
+
   if (typeof module === 'object' && module.exports) {
-    module.exports = { planImport };
+    module.exports = { planImport, scanLocally };
     return;
   }
 
@@ -91,7 +128,8 @@
   const undoButton = byId('ttScanUndo');
   const progress = byId('ttScanProgress');
   const settings = { maxBytes: 5 * 1024 * 1024, maxPages: 5 };
-  open.hidden = typeof Worker === "undefined" || typeof OffscreenCanvas === "undefined";
+  const canScan = typeof Worker !== "undefined" && typeof OffscreenCanvas !== "undefined";
+  open.hidden = false;
   let selectedFile;
   let objectUrl;
   let controller;
@@ -101,25 +139,6 @@
 
   function account() {
     return appState.syncCode && appState.syncAuthKey ? appState.syncCode + ':' + appState.syncAuthKey : '';
-  }
-
-  function scanLocally(documentFile, signal) {
-    signal.throwIfAborted();
-    return new Promise((resolve, reject) => {
-      const worker = new Worker('timetable-worker.js?v=2');
-      const abort = () => finish(reject, signal.reason);
-      function finish(callback, value) {
-        signal.removeEventListener('abort', abort);
-        worker.terminate();
-        callback(value);
-      }
-      signal.addEventListener('abort', abort, { once: true });
-      worker.onmessage = ({ data }) => data.result
-        ? finish(resolve, data.result)
-        : finish(reject, new Error(data.error || 'Could not read the timetable.'));
-      worker.onerror = () => finish(reject, new Error('The offline scanner could not start. Open the app online once so it can cache scanner files.'));
-      worker.postMessage({ file: documentFile });
-    });
   }
 
   function description(text) {
@@ -174,7 +193,7 @@
       photo.src = objectUrl;
       preview.append(photo);
     }
-    scan.disabled = false;
+    scan.disabled = !canScan;
   }
 
   function option(select, value, text) {
@@ -225,7 +244,8 @@
       for (const row of rows.filter((item) => item.day === day)) {
         const card = document.createElement('fieldset');
         const legend = document.createElement('legend');
-        legend.textContent = row.subjectName || 'Unknown subject';
+        const title = row.subjectName || 'Unknown subject';
+        legend.textContent = row.period ? title + ' · Period ' + row.period : title;
         card.append(legend);
         const set = (key) => (value) => { row[key] = value; };
         field(card, 'Include class', row.include, null, set('include'), 'checkbox');
@@ -250,7 +270,7 @@
         warnings.className = 'tt-scan-warning';
         warnings.textContent = [
           [row.section, row.batch].filter(Boolean).join(' / '),
-          row.pattern?.toLowerCase() !== 'weekly' && row.pattern,
+          row.pattern?.toLowerCase() !== 'weekly' && row.pattern !== 'manual' && row.pattern,
           row.uncertain.length && 'Uncertain fields: ' + row.uncertain.join(', '),
           ...row.warnings,
         ].filter(Boolean).join(' · ');
@@ -273,7 +293,7 @@
   }
 
   async function run() {
-    if (!selectedFile || controller) return;
+    if (!canScan || !selectedFile || controller) return;
     const signedIn = account();
     const activeState = appState;
     const request = new AbortController();
@@ -287,7 +307,9 @@
       if (controller !== request || account() !== signedIn || appState !== activeState) return;
       scanAccount = signedIn;
       draft = result.entries.map((row) => ({
-        ...row, include: true, weekly: row.pattern?.toLowerCase() === 'weekly' && !row.uncertain.includes('pattern'),
+        ...row,
+        include: !row.uncertain.length && !result.warnings?.length,
+        weekly: row.pattern?.toLowerCase() === 'weekly' && !row.uncertain.includes('pattern'),
       }));
       if (!draft.length) {
         description(result.warnings?.join(' ') || 'No readable classes found. Try a clearer file or enter the classes manually.');
@@ -297,14 +319,16 @@
       populateFilter(batch, draft.map((row) => row.batch), 'batches');
       results.hidden = false;
       renderDraft();
-      description(['Review the extracted classes before importing.', ...(result.warnings || [])].join(' '));
+      const review = result.warnings?.length || draft.some((row) => row.uncertain.length)
+        ? 'Check uncertain rows against the document before selecting them for import.' : '';
+      description(['Review the extracted classes before importing.', review, ...(result.warnings || [])].filter(Boolean).join(' '));
     } catch (error) {
       if (controller === request) description(error.name === 'TimeoutError' ? 'The scan timed out. Try again.' :
         error instanceof TypeError || error instanceof SyntaxError ? 'The on-device scanner could not read this file.' : error.message);
     } finally {
       if (controller === request) {
         controller = null;
-        scan.disabled = false;
+        scan.disabled = !canScan;
         scan.textContent = 'Rescan';
         progress.hidden = true;
       }
@@ -328,12 +352,35 @@
     byId('ttScanLimit').textContent = 'JPG, PNG, WEBP or PDF · ' +
       (settings.maxBytes / (1024 * 1024)).toFixed(1) + ' MB max · ' + settings.maxPages + ' PDF pages max';
     byId('ttScanPrivacy').textContent = 'The scanner reads this file on your device. Review and correct the draft before importing.';
+    if (!canScan) description('Scanning is unavailable in this browser. You can enter classes manually.');
     dialog.showModal();
   });
   if (window.matchMedia('(pointer: coarse)').matches) camera.parentElement.hidden = false;
   file.addEventListener('change', () => choose(file));
   camera.addEventListener('change', () => choose(camera));
   scan.addEventListener('click', run);
+  byId('ttScanAdd').addEventListener('click', () => {
+    if (controller) return;
+    if (draft.length >= 100) {
+      description('This review can hold up to 100 classes.');
+      return;
+    }
+    if (!draft.length) {
+      scanAccount = account();
+      populateFilter(section, [], 'sections');
+      populateFilter(batch, [], 'batches');
+    }
+    section.value = '';
+    batch.value = '';
+    draft.push({
+      day: null, subjectName: '', start: '', end: '', classType: '',
+      weekly: false, pattern: 'manual', include: false, uncertain: [], warnings: [],
+    });
+    results.hidden = false;
+    renderDraft();
+    list.querySelector('fieldset:last-child input[type="text"]')?.focus();
+    description('Enter the class details, confirm it repeats weekly, then select it for import.');
+  });
   mode.addEventListener('change', updatePlan);
   section.addEventListener('change', renderDraft);
   batch.addEventListener('change', renderDraft);
@@ -375,3 +422,4 @@
     outcome.textContent = 'Previous timetable restored.';
   });
 })();
+

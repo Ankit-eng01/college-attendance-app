@@ -1,10 +1,12 @@
 /* Local-only OCR worker. Raw documents never cross the scanner's worker boundary. */
 'use strict';
 
-importScripts('timetable-parser.js?v=2', 'scanner-assets/tesseract.min.js');
+importScripts('timetable-parser.js?v=5', 'scanner-assets/tesseract.min.js');
 const maxBytes = 5 * 1024 * 1024;
 const maxPages = 5;
 let ocrPromise;
+let ocrWorker;
+let ocrFailure;
 
 function getOcr() {
   if (!ocrPromise) {
@@ -17,7 +19,9 @@ function getOcr() {
       langPath: path('lang'),
       workerBlobURL: false,
       cacheMethod: 'none',
-    }).catch((error) => { ocrPromise = null; throw error; });
+      errorHandler: (error) => ocrFailure?.(error),
+    }).then((worker) => { ocrWorker = worker; return worker; })
+      .catch((error) => { ocrPromise = null; throw error; });
   }
   return ocrPromise;
 }
@@ -147,18 +151,33 @@ async function repairSmallDetails(lines, layout, worker) {
   } finally { await worker.setParameters({ tessedit_pageseg_mode: '3' }); }
 }
 
-async function recognize(canvas) {
+async function recognizePage(canvas) {
   const { canvas: corrected, layout, angle } = enhance(canvas);
   const worker = await getOcr();
   const { data } = await worker.recognize(await corrected.convertToBlob(), {}, { text: true, blocks: true });
   const lines = (data.blocks ?? []).flatMap((block) => block.paragraphs.flatMap((p) => p.lines.map((line) => ({
     text: line.text.trim(), x: line.bbox.x0, y: line.bbox.y0, h: line.bbox.y1 - line.bbox.y0,
     words: line.words.map((word) => ({
-      text: word.text, x: word.bbox.x0, y: word.bbox.y0, w: word.bbox.x1 - word.bbox.x0, confidence: word.confidence,
+      text: word.text, x: word.bbox.x0, y: word.bbox.y0, w: word.bbox.x1 - word.bbox.x0, h: word.bbox.y1 - word.bbox.y0, confidence: word.confidence,
     })),
   }))));
   await repairSmallDetails(lines, layout, worker);
   return { lines, pixels: layout.data, width: layout.width, height: layout.height, angle };
+}
+
+class OcrError extends Error {}
+
+async function recognize(canvas) {
+  try {
+    return await Promise.race([
+      new Promise((_, reject) => { ocrFailure = reject; }),
+      recognizePage(canvas),
+    ]);
+  } catch (error) {
+    throw new OcrError(String(error));
+  } finally {
+    ocrFailure = null;
+  }
 }
 
 function vectorDraft(text) {
@@ -181,6 +200,67 @@ function vectorDraft(text) {
   return draft.entries.length === count && draft.entries.every((row) => row.classType) ? draft : null;
 }
 
+function pdfGeometry(page, scale, image) {
+  // The bundled PDFium build exposes page objects and their native bounds.
+  // Use the axis-aligned path only for unrotated pages with matching raster bounds.
+  const engine = page.module;
+  if (!engine?._FPDFPageObj_GetBounds || !engine._FPDFPage_GetRotation || engine._FPDFPage_GetRotation(page.pageIdx) !== 0
+    || page.getObjectCount() > 3000) return null;
+  const { originalWidth, originalHeight } = page.getOriginalSize();
+  if (Math.abs(image.width - originalWidth * scale) > 2
+    || Math.abs(image.height - originalHeight * scale) > 2) return null;
+  const buffer = engine._malloc(16);
+  if (!buffer) return null;
+  const words = [];
+  try {
+    for (const object of page.objects()) {
+      if (object.type !== 'text') continue;
+      const text = object.getText().trim().replace(/\s+/g, ' ');
+      if (!text || !engine._FPDFPageObj_GetBounds(object.objectIdx, buffer, buffer + 4, buffer + 8, buffer + 12)) continue;
+      const [left, bottom, right, top] = engine.HEAPF32.subarray(buffer / 4, buffer / 4 + 4);
+      if (right <= left || top <= bottom) continue;
+      words.push({ text, x: left * scale, y: (originalHeight - top) * scale,
+        w: (right - left) * scale, h: (top - bottom) * scale });
+    }
+  } catch (_) { return null; } finally { engine._free(buffer); }
+
+  const lines = [];
+  for (const word of words.sort((a, b) => a.y - b.y)) {
+    const last = lines.at(-1);
+    if (last && word.y - last.y <= Math.min(7, word.h * .5)) last.words.push(word);
+    else lines.push({ y: word.y, words: [word] });
+  }
+  for (const line of lines) line.words.sort((a, b) => a.x - b.x);
+  return { lines, pixels: image.data, width: image.width, height: image.height };
+}
+
+function quarterTurn(source, direction) {
+  const rotated = new OffscreenCanvas(source.height, source.width);
+  const ctx = rotated.getContext('2d');
+  ctx.translate(rotated.width / 2, rotated.height / 2);
+  ctx.rotate(direction * Math.PI / 2);
+  ctx.drawImage(source, -source.width / 2, -source.height / 2);
+  return rotated;
+}
+
+async function scanImage(canvas) {
+  const layout = await recognize(canvas);
+  const direct = AttendifyTimetableParser.parseTimetable([layout]);
+  const result = { ...direct, modes: ['ocr'], deskewDegrees: layout.angle };
+  if (direct.entries.length || canvas.height < canvas.width * 1.12) return result;
+
+  const alternatives = [];
+  for (const direction of [-1, 1]) {
+    const rotated = await recognize(quarterTurn(canvas, direction));
+    const draft = AttendifyTimetableParser.parseTimetable([rotated]);
+    const reliable = draft.entries.filter((row) => row.subjectCode && row.start && row.end && row.confidence >= 80);
+    if (!draft.warnings.length && new Set(reliable.map((row) => row.day)).size >= 2) {
+      alternatives.push({ ...draft, modes: ['ocr'], deskewDegrees: rotated.angle, rotationDegrees: direction * 90 });
+    }
+  }
+  return alternatives.length === 1 ? alternatives[0] : result;
+}
+
 async function scan(file) {
   if (!file || !file.size || file.size > maxBytes) throw new Error('Choose a file up to 5 MB.');
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -201,10 +281,14 @@ async function scan(file) {
             if (!Number.isFinite(originalWidth + originalHeight) || originalWidth < 1 || originalHeight < 1) {
               throw new Error('This PDF has invalid page dimensions.');
             }
+            const scale = Math.min(2, 1700 / Math.max(originalWidth, originalHeight));
             const image = await page.render({
-              scale: Math.min(2, 1700 / Math.max(originalWidth, originalHeight)),
+              scale,
               colorSpace: 'RGBA', renderFormFields: false, transparent: false,
             });
+            const geometry = pdfGeometry(page, scale, image);
+            const grid = geometry && AttendifyTimetableParser.parseRuledPdf(geometry);
+            if (grid) { results.push(grid); modes.push('pdf-grid'); continue; }
             const canvas = new OffscreenCanvas(image.width, image.height);
             canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(image.data), image.width, image.height), 0, 0);
             results.push(AttendifyTimetableParser.parseTimetable([await recognize(canvas)]));
@@ -224,12 +308,25 @@ async function scan(file) {
   const image = await createImageBitmap(new Blob([bytes], { type: png ? 'image/png' : jpeg ? 'image/jpeg' : 'image/webp' }));
   try {
     if (image.width * image.height > 35_000_000) throw new Error('Use a smaller image.');
-    const layout = await recognize(canvasFromImage(image, image.width, image.height));
-    return { ...AttendifyTimetableParser.parseTimetable([layout]), modes: ['ocr'], deskewDegrees: layout.angle };
+    return await scanImage(canvasFromImage(image, image.width, image.height));
   } finally { image.close(); }
 }
 
 self.onmessage = async ({ data }) => {
-  try { self.postMessage({ result: await scan(data.file) }); }
-  catch (_) { self.postMessage({ error: 'Could not read this document on this device. Try a clearer image, or enter the classes manually.' }); }
+  let response;
+  try {
+    response = { result: await scan(data.file) };
+  } catch (error) {
+    response = {
+      error: 'Could not read this document on this device. Try a clearer image, or enter the classes manually.',
+      retryable: error instanceof OcrError,
+    };
+  } finally {
+    const worker = ocrWorker;
+    ocrWorker = null;
+    ocrPromise = null;
+    // A failed OCR call must not prevent the outer worker from reporting a result.
+    try { await worker?.terminate(); } catch (_) { /* Outer worker is also terminated by the caller. */ }
+  }
+  self.postMessage(response);
 };

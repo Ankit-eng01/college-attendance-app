@@ -7,7 +7,7 @@
 // 4. Non-GET requests: Direct bypass
 // ==========================================================================
 
-const CACHE_NAME = 'attendify-v45-on-device-scanner';
+const CACHE_NAME = 'attendify-v48-on-device-scanner';
 
 // Critical core assets to precache on install
 const PRECACHE_ASSETS = [
@@ -21,10 +21,10 @@ const PRECACHE_ASSETS = [
   './offline.js',
   './features.js?v=20261130r20',
   './features.js',
-  './timetable-scanner.js?v=176',
+  './timetable-scanner.js?v=179',
   './timetable-scanner.css?v=17',
-  './timetable-worker.js?v=2',
-  './timetable-parser.js?v=2',
+  './timetable-worker.js?v=5',
+  './timetable-parser.js?v=5',
   './scanner-assets/tesseract.min.js',
   './scanner-assets/worker.min.js',
   './scanner-assets/tesseract-core-lstm.wasm.js',
