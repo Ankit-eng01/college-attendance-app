@@ -1,89 +1,202 @@
 .tt-scan-dialog {
+  --scan-edge: clamp(16px, 4vw, 34px);
+  --scan-radius: 22px;
+  --scan-accent: var(--brand, #91b4fc);
+  --scan-surface: var(--bg-surface);
+  --scan-card: var(--bg-card);
+  --scan-border: var(--border);
+  --scan-muted: var(--text-muted);
   box-sizing: border-box;
-  width: min(760px, calc(100% - 24px));
-  max-height: min(88vh, 950px);
-  padding: clamp(16px, 4vw, 30px);
+  width: min(900px, calc(100% - 48px));
+  max-width: none;
+  margin: auto;
+  max-height: min(92dvh, 950px);
+  padding: 0;
   overflow: auto;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-card);
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  border: 1px solid var(--scan-border);
+  border-radius: 28px;
+  background: var(--scan-surface);
   color: var(--text-strong);
+  box-shadow: 0 30px 95px #0008;
 }
-.tt-scan-dialog::backdrop { background: rgb(0 0 0 / .68); }
-.tt-scan-dialog h2, .tt-scan-dialog h3 { margin: 0 0 10px; }
-.tt-scan-dialog p { margin: 8px 0; overflow-wrap: anywhere; }
+.tt-scan-dialog[hidden], .tt-scan-dialog [hidden] { display: none !important; }
+.tt-scan-dialog::backdrop { background: rgb(4 8 17 / .76); }
+.tt-scan-dialog :focus-visible { outline: 2px solid var(--scan-accent); outline-offset: 3px; }
+.tt-scan-dialog :where(button, summary) { min-height: 44px; }
+.tt-scan-dialog button:disabled { opacity: .52; cursor: not-allowed; }
+.tt-scan-dialog :where(button, select, input) { max-width: 100%; }
+.tt-scan-dialog :where(h2, h3, p, dd) { margin: 0; overflow-wrap: anywhere; }
+.tt-scan-dialog p { line-height: 1.48; }
+.tt-scan-dialog :where(small, #ttScanSubtitle, #ttScanStatus) { color: var(--scan-muted); }
+.tt-scan-header {
+  padding: max(16px, env(safe-area-inset-top)) var(--scan-edge) 22px;
+  border-bottom: 1px solid var(--scan-border);
+  background: linear-gradient(125deg, color-mix(in srgb, var(--scan-accent) 10%, var(--scan-surface)), var(--scan-surface) 68%);
+}
+.tt-scan-nav { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+.tt-icon-button {
+  display: grid; place-items: center; width: 44px; height: 44px; padding: 0;
+  background: var(--scan-card); color: inherit;
+  border: 1px solid var(--scan-border); border-radius: 15px; cursor: pointer;
+}
+.tt-icon-button svg, .tt-success-icon svg {
+  width: 20px; height: 20px; fill: none; stroke: currentColor;
+  stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
+}
+.tt-scan-step {
+  color: var(--scan-accent); padding: 6px 12px; border: 1px solid var(--scan-border);
+  border-radius: 20px; font: 650 .72rem/1.2 ui-monospace, monospace; letter-spacing: .1em;
+}
+.tt-scan-header h2 { font-size: clamp(1.8rem, 5vw, 3rem); line-height: 1.08; letter-spacing: -.045em; }
+.tt-scan-header p { margin-top: 8px; }
+.tt-scan-workspace { padding: 22px var(--scan-edge) max(24px, env(safe-area-inset-bottom)); }
+.tt-scan-body { min-width: 0; }
 .tt-scan-actions, .tt-scan-filters {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin: 12px 0;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  margin-block: 14px;
 }
+.tt-scan-actions > button, .tt-scan-actions > label { flex: 1 1 auto; }
+.tt-scan-actions a { display: inline-flex; align-items: center; min-height: 44px; color: var(--scan-accent); }
 .tt-scan-upload {
-  display: grid;
-  gap: 10px;
-  padding: 14px;
-  margin-top: 14px;
-  border: 1px dashed var(--border-accent);
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface);
+  text-align: center; padding: clamp(20px, 5vw, 36px);
+  border: 1px dashed color-mix(in srgb, var(--scan-accent) 50%, var(--scan-border));
+  border-radius: var(--scan-radius);
+  background: radial-gradient(ellipse at 50% 22%, color-mix(in srgb, var(--scan-accent) 15%, transparent), transparent 68%), var(--scan-card);
+  transition: border-color .2s, background-color .2s;
 }
-.tt-scan-upload input { display: block; max-width: 100%; margin-top: 5px; color: inherit; }
-#ttScanPreview img { display: block; max-width: 100%; max-height: 180px; margin-top: 8px; object-fit: contain; }
+.tt-scan-upload.is-dragging { border-style: solid; background-color: color-mix(in srgb, var(--scan-accent) 22%, var(--scan-card)); }
+.tt-scan-upload h3 { font-size: 1.4rem; margin-bottom: 5px; letter-spacing: -.02em; }
+.tt-scan-upload p { color: var(--scan-muted); font-size: .9rem; }
+.tt-upload-actions { max-width: 360px; margin: 20px auto 12px; }
+.tt-scan-illustration { max-width: 136px; margin: 0 auto 10px; color: var(--scan-accent); }
+.tt-scan-illustration svg { display: block; width: 100%; }
+.tt-art-frame { fill: color-mix(in srgb, currentColor 10%, transparent); stroke: color-mix(in srgb, currentColor 35%, transparent); }
+.tt-art-paper { fill: var(--scan-surface); stroke: currentColor; stroke-width: 1.2; }
+.tt-art-corners, .tt-art-beam { stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.tt-art-lines { stroke: currentColor; opacity: .58; stroke-width: 1.2; }
+.tt-drop-hint { display: none; }
+@media (pointer:fine) { .tt-drop-hint { display: inline; } }
+.tt-scan-extras, #ttScanGrid { margin-block: 12px; }
+.tt-scan-extras details, #ttScanGrid {
+  padding-inline: 12px; border: 1px solid var(--scan-border); border-radius: 12px; margin-block: 8px;
+}
+.tt-scan-dialog summary { cursor: pointer; padding-block: 12px; }
+.tt-scan-extras details p, #ttScanGrid p { margin-bottom: 12px; color: var(--scan-muted); }
+#ttScanPrivacy { margin: 15px 0 3px; color: var(--success-text); font-size: .86rem; }
+.tt-scan-document {
+  align-self: start; min-width: 0; margin-bottom: 15px; padding: 0 14px;
+  border: 1px solid var(--scan-border); border-radius: 16px; background: var(--scan-card);
+}
+#ttScanPreview { display: grid; gap: 6px; padding-bottom: 14px; }
+#ttScanPreview .tt-file-name { overflow-wrap: anywhere; font-weight: 650; }
+#ttScanPreview a { color: var(--scan-accent); }
+#ttScanPreview img { display: block; max-width: 100%; max-height: 360px; object-fit: contain; border-radius: 8px; }
+.tt-scan-dialog[data-stage="scanning"] .tt-scan-workspace { max-width: 580px; margin: auto; }
+.tt-live-art {
+  position: relative; display: grid; place-items: center; overflow: hidden;
+  min-height: clamp(180px, 28vh, 270px); margin-bottom: 18px; border: 1px solid var(--scan-border);
+  border-radius: var(--scan-radius);
+  background: radial-gradient(ellipse at center, color-mix(in srgb, var(--scan-accent) 18%, var(--scan-card)), var(--scan-card) 75%);
+}
+.tt-live-paper {
+  width: min(48%, 190px); aspect-ratio: 1.2; border: 1px solid var(--scan-accent);
+  border-radius: 14px; opacity: .8;
+  background: repeating-linear-gradient(0deg, transparent 0 15px, color-mix(in srgb, var(--scan-accent) 22%, transparent) 15px 16px),
+    repeating-linear-gradient(90deg, transparent 0 29px, color-mix(in srgb, var(--scan-accent) 18%, transparent) 29px 30px), var(--scan-surface);
+}
+.tt-live-beam {
+  position: absolute; inset: 25% 16% auto; height: 2px; border-radius: 3px; background: var(--scan-accent);
+  box-shadow: 0 0 12px var(--scan-accent); animation: tt-scan-beam 2.3s ease-in-out infinite alternate;
+}
+@keyframes tt-scan-beam { to { top: 74%; opacity: .55; } }
+.tt-live-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+#ttScanElapsed { flex-shrink: 0; color: var(--scan-muted); font: .85rem ui-monospace, monospace; }
+#ttScanProgress { width: 100%; margin: 16px 0; accent-color: var(--scan-accent); }
+#ttScanStatus:not(:empty) { margin-block: 12px; }
+.tt-scan-summary {
+  display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 110px),1fr));
+  gap: 8px; margin-block: 14px 18px;
+}
+.tt-scan-summary > div { padding: 12px; border: 1px solid var(--scan-border); border-radius: 14px; background: var(--scan-card); }
+.tt-scan-summary dt { color: var(--scan-muted); font-size: .75rem; }
+.tt-scan-summary dd { font-size: 1.55rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.tt-scan-filters label { display: grid; gap: 5px; flex: 1 1 130px; min-width: 0; color: var(--scan-muted); font-size: .8rem; }
+.tt-scan-filters select, .tt-scan-sticky select { min-height: 44px; width: 100%; box-sizing: border-box; }
+#ttScanRows { margin-block: 16px; }
+#ttScanRows > h3 { margin: 18px 0 10px; font-size: .9rem; color: var(--scan-muted); }
 #ttScanRows fieldset {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
-  gap: 10px;
-  min-width: 0;
-  margin: 0 0 14px;
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  min-width: 0; margin: 0 0 12px; padding: 10px 14px 8px;
+  background: var(--scan-card); border: 1px solid var(--scan-border); border-radius: 16px;
 }
-#ttScanRows legend { padding: 0 4px; font-weight: 600; overflow-wrap: anywhere; max-width: 100%; }
-#ttScanRows label { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: .85rem; }
-#ttScanRows input[type="checkbox"] { align-self: flex-start; width: 20px; height: 20px; }
-#ttScanRows .form-inp { box-sizing: border-box; width: 100%; }
-.tt-scan-warning { grid-column: 1 / -1; color: var(--text-strong); font-size: .85rem; }
-#ttScanProgress { width: 100%; }
-@media (prefers-reduced-motion: reduce) { #ttScanProgress { display: none; } }
-
-
+#ttScanRows legend { padding-inline: 5px; max-width: 100%; overflow-wrap: anywhere; font-weight: 700; }
+#ttScanRows fieldset[data-review-status="review"] { border-color: color-mix(in srgb, var(--warning-text) 46%, var(--scan-border)); }
+.tt-row-head { display: flex; align-items: start; justify-content: space-between; gap: 8px; }
+.tt-row-meta { color: var(--scan-muted); font-size: .83rem; }
+.tt-row-state {
+  flex: none; font-size: .73rem; color: var(--success-text);
+  background: color-mix(in srgb, var(--success-text) 11%, transparent);
+  border-radius: 10px; padding: 4px 7px;
+}
+[data-review-status="review"] .tt-row-state { color: var(--warning-text); background: color-mix(in srgb, var(--warning-text) 12%, transparent); }
+#ttScanRows .tt-row-select { min-height: 44px; display: flex; flex-direction: row-reverse; justify-content: flex-end; align-items: center; gap: 10px; }
+.tt-row-edit { border-top: 1px solid var(--scan-border); }
+.tt-row-edit summary { color: var(--scan-accent); font-size: .85rem; }
+.tt-row-fields, .tt-import-columns, #ttScanAssistFields fieldset, .tt-scan-time-fields {
+  display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 145px),1fr)); gap: 10px;
+}
+#ttScanRows label, #ttScanAssistFields label, .tt-import-columns label { display: grid; gap: 5px; min-width: 0; font-size: .83rem; }
+#ttScanRows input[type="checkbox"], #ttScanAssistFields input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--scan-accent); }
+.tt-scan-dialog .form-inp { box-sizing: border-box; min-width: 0; width: 100%; }
+.tt-row-validation, .tt-scan-warning { grid-column: 1 / -1; color: var(--scan-muted); font-size: .83rem; }
+.tt-row-validation { color: var(--warning-text); }
+.tt-row-validation:empty, .tt-scan-warning:empty { display: none; }
+.tt-scan-sticky {
+  position: sticky; bottom: 0; z-index: 1; margin: 0;
+  padding: 12px 0 max(9px, env(safe-area-inset-bottom)); border-top: 1px solid var(--scan-border);
+  background: var(--scan-surface);
+}
+#ttScanIssues { margin-top: 8px; color: var(--scan-muted); font-size: .86rem; }
+.tt-scan-complete { max-width: 620px; margin-inline: auto; text-align: center; }
+.tt-success-icon { display: grid; place-items: center; width: 92px; height: 92px; margin: 8px auto 18px; border-radius: 30px; color: var(--success-text); background: color-mix(in srgb, var(--success-text) 14%, var(--scan-card)); }
+.tt-success-icon svg { width: 46px; height: 46px; animation: tt-check-in .35s ease-out both; }
+@keyframes tt-check-in { from { opacity: .4; transform: scale(.82); } }
+#ttDoneSync { margin-block: 20px; color: var(--scan-muted); }
 #ttScanGrid label { display: block; margin-block: 8px; }
 #ttScanGrid label input { width: 100%; box-sizing: border-box; }
 #ttScanGridView { display: block; touch-action: none; max-width: 100%; height: auto; margin-block: 10px; }
-
-#ttScanAssistFields fieldset, .tt-scan-time-fields {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
-  gap: 12px;
-  margin: 0 0 12px;
-}
-#ttScanAssistFields fieldset {
-  min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 12px;
+#ttScanAssistFields fieldset, #ttImportSheets fieldset {
+  min-width: 0; margin: 12px 0; padding: 12px;
+  background: var(--scan-card); border: 1px solid var(--scan-border); border-radius: 14px;
 }
 #ttScanAssistFields legend { padding: 0 4px; }
-#ttScanAssistFields label { display: grid; align-content: start; gap: 4px; min-width: 0; }
-#ttScanAssistFields input[type="checkbox"] { width: 20px; height: 20px; }
-#ttScanAssistFields .form-inp { box-sizing: border-box; width: 100%; }
-#ttScanAssistError { font-weight: 600; }
+#ttImportMappingError, #ttScanAssistError { color: var(--warning-text); font-weight: 600; }
+.tt-scan-source-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 145px),1fr)); gap: 8px; margin-bottom: 12px; }
+@media (min-width: 780px) {
+  .tt-scan-dialog[data-stage="review"] { width: min(1120px, calc(100% - 56px)); }
+  .tt-scan-dialog[data-stage="review"] .tt-scan-workspace:has(.tt-scan-document:not([hidden])) { display: grid; grid-template-columns: minmax(210px, .68fr) minmax(0, 1.35fr); gap: 22px; }
+  .tt-scan-dialog[data-stage="review"] .tt-scan-document { position: sticky; top: 16px; }
+}
+@media (max-width: 540px) {
+  .tt-scan-dialog { inset: 0; margin: 0; width: 100%; height: 100dvh; max-height: 100dvh; border: 0; border-radius: 0; scrollbar-gutter: auto; }
+  .tt-scan-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tt-scan-workspace { padding-inline: max(16px, env(safe-area-inset-left), env(safe-area-inset-right)); }
+  .tt-scan-header { padding-inline: max(16px, env(safe-area-inset-left), env(safe-area-inset-right)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tt-scan-dialog *, .tt-scan-dialog *::before { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition: none !important; }
+}
 
-.tt-scan-source-grid, .tt-import-columns {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
-  gap: 8px;
+#ttScanReview { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.tt-scan-dialog[data-stage="review"] .tt-scan-nav { margin-bottom: 12px; }
+.tt-scan-dialog[data-stage="review"] .tt-scan-header { padding-bottom: 16px; }
+.tt-scan-dialog[data-stage="review"] #ttScanStatus { font-size: .86rem; }
+@media (max-width: 540px) {
+  .tt-scan-dialog { height: min(100dvh, var(--scan-viewport-height, 100dvh)); }
+  .tt-scan-dialog[data-stage="review"] .tt-scan-summary { grid-template-columns: repeat(4,minmax(0,1fr)); }
+  .tt-scan-dialog[data-stage="review"] .tt-scan-summary > div { padding: 8px; }
+  .tt-scan-dialog[data-stage="review"] .tt-scan-summary dd { font-size: 1.2rem; }
+  .tt-scan-sticky > label { flex: 1 1 115px; }
+  .tt-scan-sticky > button { flex: 1 1 124px; white-space: normal; line-height: 1.25; }
 }
-.tt-scan-source-grid button { min-height: 42px; text-align: left; }
-#ttImportSheets fieldset {
-  min-width: 0;
-  margin: 12px 0;
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-}
-.tt-import-columns label { display: grid; gap: 4px; min-width: 0; }
-.tt-import-columns .form-inp { min-width: 0; width: 100%; box-sizing: border-box; }
-#ttImportMappingError { font-weight: 600; }

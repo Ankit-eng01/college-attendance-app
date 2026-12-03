@@ -7,7 +7,7 @@
 // 4. Non-GET requests: Direct bypass
 // ==========================================================================
 
-const CACHE_NAME = 'attendify-v49-phase20-scanner-structured-import-neon-3';
+const CACHE_NAME = 'attendify-v49-phase20-scanner-structured-import-phase21-ui-1';
 
 // Critical core assets to precache on install
 const PRECACHE_ASSETS = [
@@ -15,7 +15,7 @@ const PRECACHE_ASSETS = [
   './calc.js',
   './phase20-core.js?v=20261202p20',
   './phase20-core.js',
-  './app.js?v=20261202p19route3',
+  './app.js?v=20261203p21',
   './app.js',
   './offline.js?v=20261202p20',
   './offline.js',
@@ -25,8 +25,8 @@ const PRECACHE_ASSETS = [
   './phase20.js',
   './',
   './index.html',
-  './timetable-scanner.js?v=199',
-  './timetable-scanner.css?v=20',
+  './timetable-scanner.js?v=2101',
+  './timetable-scanner.css?v=2101',
   './timetable-import.mjs',
   './timetable-xlsx.mjs',
   './timetable-grid.mjs',

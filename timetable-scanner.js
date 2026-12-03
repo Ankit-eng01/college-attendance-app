@@ -347,6 +347,58 @@
   const editSubjects = byId('ttScanEditSubjects');
   const editTimes = byId('ttScanEditTimes');
   let undo;
+  let processingClock;
+  let completion;
+  const dayFilter = byId('ttScanDayFilter');
+  const reviewFilter = byId('ttScanReviewFilter');
+  const documentPanel = byId('ttScanDocument');
+  const stageCopy = {
+    upload: ['01', 'Scan timetable', 'Turn your timetable into a smart schedule.'],
+    scanning: ['02', 'Analyzing timetable', 'Reading your timetable locally.'],
+    review: ['03', 'Review timetable', 'Confirm your extracted classes.'],
+    complete: ['04', 'You’re all set!', 'Your timetable has been imported.'],
+  };
+
+  function setStage(stage, focus = true) {
+    const [step, title, subtitle] = stageCopy[stage];
+    dialog.dataset.stage = stage;
+    byId('ttScanStep').textContent = step + ' / 04';
+    byId('ttScanStep').setAttribute('aria-label', 'Step ' + Number(step) + ' of 4');
+    byId('ttScanTitle').textContent = title;
+    byId('ttScanSubtitle').textContent = subtitle;
+    byId('ttScanUpload').hidden = stage !== 'upload';
+    byId('ttScanLive').hidden = stage !== 'scanning';
+    byId('ttScanComplete').hidden = stage !== 'complete';
+    documentPanel.hidden = !selectedFile || stage === 'scanning' || stage === 'complete';
+    if (focus) byId('ttScanTitle').focus({ preventScroll: true });
+    dialog.scrollTop = 0;
+  }
+
+  function startProcessing(label) {
+    setStage('scanning');
+    byId('ttScanOperation').textContent = label;
+    byId('ttScanElapsed').textContent = '0 s';
+    progress.hidden = false;
+    const start = performance.now();
+    clearInterval(processingClock);
+    processingClock = setInterval(() => {
+      byId('ttScanElapsed').textContent = Math.floor((performance.now() - start) / 1000) + ' s';
+    }, 1000);
+  }
+
+  function finishProcessing() {
+    clearInterval(processingClock);
+    progress.hidden = true;
+    if (dialog.dataset.stage === 'scanning') setStage('upload');
+  }
+
+  function cancelProcessing() {
+    controller?.abort();
+    controller = null;
+    scan.disabled = false;
+    finishProcessing();
+    description('Scan cancelled. Your file is ready to try again.');
+  }
 
   function account() {
     return appState.syncCode && appState.syncAuthKey ? appState.syncCode + ':' + appState.syncAuthKey : '';
@@ -393,13 +445,17 @@
     scan.disabled = true;
     scan.textContent = 'Scan timetable';
     mode.value = 'merge';
+    dayFilter.value = reviewFilter.value = '';
+    byId('ttScanFileActions').hidden = true;
+    byId('ttScanBrowse').textContent = 'Browse files';
+    completion = null;
+    setStage('upload', false);
+    finishProcessing();
     description('');
   }
 
-  function choose(input) {
-    const selected = input.files?.[0];
+  function choose(selected, requested = '') {
     if (!selected) return;
-    const requested = input === file ? requestedSourceKind : 'photo';
     reset();
     const extension = selected.name.split('.').at(-1).toLowerCase();
     const kind = ['jpg','jpeg','png','webp'].includes(extension) ? 'photo' : extension;
@@ -411,8 +467,15 @@
     selectedFile = selected;
     sourceKind = kind;
     const name = document.createElement('span');
-    name.textContent = selected.name + ' (' + Math.max(1, Math.ceil(selected.size / 1024)) + ' KB)';
-    preview.append(name);
+    name.className = 'tt-file-name';
+    name.textContent = selected.name;
+    const details = document.createElement('small');
+    details.textContent = extension.toUpperCase() + ' · ' + Math.max(1, Math.ceil(selected.size / 1024)) + ' KB';
+    preview.append(name, details);
+    byId('ttScanFileActions').hidden = false;
+    byId('ttScanBrowse').textContent = 'Change file';
+    setStage('upload', false);
+    documentPanel.open = true;
     if (/\.pdf$/i.test(selected.name)) {
       const link = document.createElement('a');
       objectUrl = URL.createObjectURL(new Blob([selected], { type: 'application/pdf' }));
@@ -475,6 +538,8 @@
   }
 
   function showReview() {
+    setStage('review', dialog.dataset.stage !== 'review');
+    documentPanel.open = window.matchMedia('(min-width: 780px)').matches;
     assist.hidden = true;
     results.hidden = false;
     editSubjects.hidden = !draft.some((row) => row.subjectCode);
@@ -482,8 +547,7 @@
     remap.hidden = !structuredFile;
     selectComplete.hidden = !structuredFile;
     renderDraft();
-    description(structuredFile ? 'Review the structured rows and select classes before importing.'
-      : 'Review the extracted classes before importing. Check unresolved entries against the document.');
+    description('Check any highlighted rows against the original document.');
   }
 
   function nextStage() {
@@ -492,6 +556,8 @@
       showReview();
       return;
     }
+    setStage('review', dialog.dataset.stage !== 'review');
+    documentPanel.open = window.matchMedia('(min-width: 780px)').matches;
     results.hidden = true;
     assist.hidden = false;
     assistFields.replaceChildren();
@@ -590,27 +656,80 @@
   editSubjects.addEventListener('click', () => { stages = ['subjects']; nextStage(); });
   editTimes.addEventListener('click', () => { stages = ['times']; nextStage(); });
 
+  days.forEach((day, index) => option(dayFilter, String(index), day));
+  const cards = new Map();
+  const expanded = new WeakSet();
+
+  function updateCard(row, card) {
+    const outcome = planImport([{ ...row, include: true }], appState, mode.value, AttendifyCalc);
+    const ready = !row.uncertain.length && !outcome.errors.length;
+    card.dataset.reviewStatus = ready ? 'ready' : 'review';
+    card.querySelector('.tt-row-meta').textContent = [
+      row.subjectCode, days[row.day] && Number.isInteger(row.day) ? days[row.day] : '', row.start && row.end && row.start + '–' + row.end,
+      types.find(([value]) => value === row.classType)?.[1], row.batch && 'Batch ' + row.batch,
+    ].filter(Boolean).join(' · ');
+    card.querySelector('.tt-row-state').textContent = outcome.duplicates ? 'Duplicate' : ready ? 'Ready' : 'Needs review';
+    card.querySelector('.tt-row-legend').textContent = row.subjectName || 'Missing subject';
+    card.querySelector('.tt-row-validation').textContent = outcome.errors[0] || '';
+    return ready;
+  }
+
+  function applyReviewFilters() {
+    let showing = 0;
+    for (const [row, card] of cards) {
+      card.hidden = Boolean(dayFilter.value && String(row.day) !== dayFilter.value ||
+        reviewFilter.value && card.dataset.reviewStatus !== reviewFilter.value);
+      if (!card.hidden) showing++;
+    }
+    for (const heading of list.querySelectorAll('h3[data-day]')) {
+      heading.hidden = ![...cards].some(([row, card]) => String(row.day) === heading.dataset.day && !card.hidden);
+    }
+    byId('ttScanNoFiltered').hidden = Boolean(showing);
+  }
+
   function renderDraft() {
     list.replaceChildren();
+    cards.clear();
     const rows = visibleRows().sort((a, b) => (a.day ?? 7) - (b.day ?? 7) ||
       String(a.start ?? '').localeCompare(String(b.start ?? '')));
     for (const day of [...new Set(rows.map((row) => row.day))]) {
       const heading = document.createElement('h3');
+      heading.dataset.day = String(day);
       heading.textContent = day === null ? 'Day to confirm' : days[day];
       list.append(heading);
       for (const row of rows.filter((item) => item.day === day)) {
         const card = document.createElement('fieldset');
         const legend = document.createElement('legend');
-        const title = row.subjectName || 'Unknown subject';
-        const period = row.periodEnd > row.period ? row.period + '–' + row.periodEnd : row.period;
-        legend.textContent = period ? title + ' · Period ' + period : title;
+        legend.className = 'tt-row-legend';
         card.append(legend);
+        const head = document.createElement('div');
+        head.className = 'tt-row-head';
+        const meta = document.createElement('p');
+        meta.className = 'tt-row-meta';
+        const state = document.createElement('span');
+        state.className = 'tt-row-state';
+        head.append(meta, state);
+        card.append(head);
         const set = (key) => (value) => { row[key] = value; };
-        field(card, 'Include class', row.include, null, set('include'), 'checkbox');
-        field(card, 'Subject', row.subjectName, null, set('subjectName'));
+        field(card, 'Include class', row.include, null, set('include'), 'checkbox').parentElement.classList.add('tt-row-select');
+        const edit = document.createElement('details');
+        edit.className = 'tt-row-edit';
+        edit.open = expanded.has(row);
+        const summary = document.createElement('summary');
+        summary.textContent = 'Edit class';
+        edit.append(summary);
+        edit.addEventListener('toggle', () => {
+          if (edit.open) expanded.add(row);
+          else expanded.delete(row);
+        });
+        const fields = document.createElement('div');
+        fields.className = 'tt-row-fields';
+        edit.append(fields);
+        card.append(edit);
+        field(fields, 'Subject', row.subjectName, null, set('subjectName'));
         if (Object.keys(subjectLegend).length) {
           const choices = Object.entries(subjectLegend).map(([code, name]) => [code, code + ' — ' + name]);
-          field(card, 'Timetable subject legend', row.subjectCode, [['', 'Choose a mapping'], ...choices], (code) => {
+          field(fields, 'Timetable subject legend', row.subjectCode, [['', 'Choose a mapping'], ...choices], (code) => {
             if (!code) return;
             row.subjectCode = code;
             row.subjectName = subjectLegend[code];
@@ -618,27 +737,27 @@
           });
         }
         if (row.uncertain.includes('batch')) {
-          field(card, 'Batch', row.batch, null, (value) => {
+          field(fields, 'Batch', row.batch, null, (value) => {
             row.batch = value.trim().toUpperCase() || null;
             row.batchConfirmed = Boolean(row.batch);
           });
         }
         const subjects = appState.subjects.map((item) => [item.id, item.name]);
-        field(card, 'Attendance subject', row.subjectId ?? '', [
+        field(fields, 'Attendance subject', row.subjectId ?? '', [
           ['', 'Match automatically'], ['__unlinked__', 'Keep as timetable-only'], ...subjects,
         ], (value) => { row.subjectId = value || undefined; });
-        field(card, 'Day', row.day, [['', 'Choose day'], ...days.map((name, index) => [String(index), name])],
+        field(fields, 'Day', row.day, [['', 'Choose day'], ...days.map((name, index) => [String(index), name])],
           (value) => { row.day = value === '' ? null : Number(value); });
-        field(card, 'Starts', row.start, null, set('start'), 'time');
-        field(card, 'Ends', row.end, null, set('end'), 'time');
-        field(card, 'Class type', row.classType, [['', 'Choose type'], ...types], set('classType'));
-        field(card, 'Subject code', row.subjectCode, null, set('subjectCode'), 'text', 40);
-        field(card, 'Room', row.room, null, set('room'), 'text', 40);
-        field(card, 'Faculty', row.faculty, null, set('faculty'), 'text', 60);
+        field(fields, 'Starts', row.start, null, set('start'), 'time');
+        field(fields, 'Ends', row.end, null, set('end'), 'time');
+        field(fields, 'Class type', row.classType, [['', 'Choose type'], ...types], set('classType'));
+        field(fields, 'Subject code', row.subjectCode, null, set('subjectCode'), 'text', 40);
+        field(fields, 'Room', row.room, null, set('room'), 'text', 40);
+        field(fields, 'Faculty', row.faculty, null, set('faculty'), 'text', 60);
         if (row.pattern?.toLowerCase() !== 'weekly' || row.uncertain.includes('pattern')) {
-          field(card, 'Confirm this class repeats weekly', row.weekly, null, set('weekly'), 'checkbox');
+          field(fields, 'Confirm this class repeats weekly', row.weekly, null, set('weekly'), 'checkbox');
         }
-        field(card, 'Allow overlap', row.allowOverlap, null, set('allowOverlap'), 'checkbox');
+        field(fields, 'Allow overlap', row.allowOverlap, null, set('allowOverlap'), 'checkbox');
         const warnings = document.createElement('p');
         warnings.className = 'tt-scan-warning';
         warnings.textContent = [
@@ -650,7 +769,11 @@
           row.uncertain.length && 'Uncertain fields: ' + row.uncertain.join(', '),
           ...row.warnings,
         ].filter(Boolean).join(' · ');
-        card.append(warnings);
+        fields.append(warnings);
+        const validation = document.createElement('p');
+        validation.className = 'tt-row-validation';
+        fields.append(validation);
+        cards.set(row, card);
         list.append(card);
       }
     }
@@ -673,6 +796,16 @@
       byId('ttScanIssues').textContent = 'Choose one section before importing.';
     }
     importButton.disabled = Boolean(plan.errors.length || !plan.added);
+    const rows = visibleRows();
+    const selected = rows.filter((row) => row.include).length;
+    let readyCount = 0;
+    for (const [row, card] of cards) if (updateCard(row, card)) readyCount++;
+    byId('ttScanDetected').textContent = draft.length;
+    byId('ttScanReady').textContent = readyCount;
+    byId('ttScanNeedsReview').textContent = rows.length - readyCount;
+    byId('ttScanSelected').textContent = selected;
+    importButton.textContent = selected ? 'Import selected classes (' + selected + ')' : 'Import selected classes';
+    applyReviewFilters();
     return plan;
   }
 
@@ -755,7 +888,8 @@
     const request = new AbortController();
     controller = request;
     scan.disabled = true;
-    description('Detecting grid boundaries...');
+    startProcessing('Detecting grid boundaries');
+    description('Detecting grid boundaries…');
     const operation = combineScanSignals([request.signal, AbortSignal.timeout(15000)]);
     try {
       const result = await scanLocally(activeFile, operation.signal,
@@ -774,7 +908,11 @@
       if (controller === request) description('Could not detect the grid. You can enter boundaries manually.');
     } finally {
       operation.dispose();
-      if (controller === request) { controller = null; scan.disabled = !canScan; }
+      if (controller === request) {
+        controller = null;
+        scan.disabled = !canScan;
+        finishProcessing();
+      }
     }
   }
 
@@ -824,6 +962,7 @@
   }
 
   function renderMappings() {
+    setStage('review');
     mappingSheets.replaceChildren();
     const { workbook, configurations, importer, grids } = structuredFile;
     workbook.sheets.forEach((sheet, index) => {
@@ -916,9 +1055,12 @@
     results.hidden = assist.hidden = mappingPanel.hidden = true;
     structuredFile = null;
     draft = [];
+    startProcessing('Loading file reader');
     description('Reading structured timetable locally…');
     try {
       const importer = await import('./timetable-import.mjs');
+      if (controller !== request) return;
+      byId('ttScanOperation').textContent = 'Decoding workbook or data file';
       const workbook = await importer.decodeStructured(selectedFile);
       const grids = workbook.sheets.some(sheet => sheet.grid) ? await import('./timetable-grid.mjs') : null;
       if (request.signal.aborted || controller !== request) return;
@@ -935,7 +1077,7 @@
       if (controller === request) {
         controller = null;
         scan.disabled = false;
-        progress.hidden = true;
+        finishProcessing();
       }
     }
   }
@@ -987,7 +1129,8 @@
     assist.hidden = true;
     scan.disabled = true;
     progress.hidden = false;
-    description('Reading timetable…');
+    startProcessing(sourceKind === 'pdf' ? 'Preparing and reading PDF' : 'Reading timetable image');
+    description('Extracting timetable rows on this device…');
     const operation = combineScanSignals([request.signal, AbortSignal.timeout(45000)]);
     try {
       const result = await routeScan(selectedFile, operation.signal, { grid });
@@ -1001,8 +1144,8 @@
       if (controller === request) {
         controller = null;
         scan.disabled = !canScan;
-        scan.textContent = 'Rescan';
-        progress.hidden = true;
+        scan.textContent = 'Retry scan';
+        finishProcessing();
       }
     }
   }
@@ -1034,16 +1177,43 @@
     return true;
   }
 
+  function fitViewport() {
+    if (dialog.open && window.visualViewport) {
+      dialog.style.setProperty('--scan-viewport-height', window.visualViewport.height + 'px');
+    }
+  }
+
+  window.visualViewport?.addEventListener('resize', fitViewport);
   open.addEventListener('click', () => {
     reset();
     byId('ttScanLimit').textContent = 'Up to 5 MB per file, five pages per PDF or 200 structured timetable rows per review.';
-    byId('ttScanPrivacy').textContent = legacyWeightedProfile()
-      ? 'Structured imports on this weighted profile are saved locally in the pilot.'
-      : 'The scanner reads this file on your device. Review and correct the draft before importing.';
+    byId('ttScanPrivacy').textContent = 'Private · Processed on your device';
     if (!canScan) description('Scanning is unavailable in this browser. You can enter classes manually.');
     dialog.showModal();
+    fitViewport();
   });
-  if (window.matchMedia('(pointer: coarse)').matches) camera.parentElement.hidden = false;
+  byId('ttScanCameraButton').addEventListener('click', () => {
+    camera.value = '';
+    camera.click();
+  });
+  byId('ttScanBrowse').addEventListener('click', () => {
+    requestedSourceKind = '';
+    file.accept = '.jpg,.jpeg,.png,.webp,.pdf,.xlsx,.csv,.json';
+    file.value = '';
+    file.click();
+  });
+  const drop = byId('ttScanDrop');
+  drop.addEventListener('dragover', (event) => {
+    event.preventDefault();
+    drop.classList.add('is-dragging');
+  });
+  drop.addEventListener('dragleave', () => drop.classList.remove('is-dragging'));
+  drop.addEventListener('drop', (event) => {
+    event.preventDefault();
+    drop.classList.remove('is-dragging');
+    choose(event.dataTransfer?.files[0]);
+  });
+  byId('ttScanRemove').addEventListener('click', reset);
   for (const [id, kind, accepts] of [
     ['ttScanPhoto','photo','.jpg,.jpeg,.png,.webp'], ['ttScanPdf','pdf','.pdf'],
     ['ttScanXlsx','xlsx','.xlsx'], ['ttScanCsv','csv','.csv'], ['ttScanJson','json','.json'],
@@ -1053,8 +1223,8 @@
     file.value = '';
     file.click();
   });
-  file.addEventListener('change', () => choose(file));
-  camera.addEventListener('change', () => choose(camera));
+  file.addEventListener('change', () => choose(file.files?.[0], requestedSourceKind));
+  camera.addEventListener('change', () => choose(camera.files?.[0], 'photo'));
   scan.addEventListener('click', () => ['xlsx','csv','json'].includes(sourceKind) ? readStructured() : run());
   byId('ttScanDetectGrid').addEventListener('click', detectGrid);
   byId('ttScanAdjusted').addEventListener('click', scanAdjustedGrid);
@@ -1077,6 +1247,8 @@
       day: null, subjectName: '', start: '', end: '', classType: '',
       weekly: false, pattern: 'manual', include: false, uncertain: [], warnings: [],
     });
+    expanded.add(draft.at(-1));
+    dayFilter.value = reviewFilter.value = '';
     stages = [];
     showReview();
     list.querySelector('fieldset:last-child input[type="text"]')?.focus();
@@ -1085,7 +1257,58 @@
   mode.addEventListener('change', updatePlan);
   section.addEventListener('change', renderDraft);
   batch.addEventListener('change', renderDraft);
-  byId('ttScanCancel').addEventListener('click', () => dialog.close());
+  dayFilter.addEventListener('change', applyReviewFilters);
+  reviewFilter.addEventListener('change', applyReviewFilters);
+  byId('ttScanAddReview').addEventListener('click', () => byId('ttScanAdd').click());
+  byId('ttScanCancel').addEventListener('click', cancelProcessing);
+  byId('ttScanDismiss').addEventListener('click', () => dialog.close());
+  byId('ttScanBack').addEventListener('click', () => {
+    if (dialog.dataset.stage === 'scanning') {
+      cancelProcessing();
+    } else if (dialog.dataset.stage === 'review') {
+      results.hidden = assist.hidden = mappingPanel.hidden = true;
+      setStage('upload');
+      description('');
+    } else dialog.close();
+  });
+  byId('ttScanViewTimetable').addEventListener('click', () => {
+    dialog.close();
+    window.AttendifyApp?.switchTab('timetable');
+  });
+  byId('ttScanAgain').addEventListener('click', () => {
+    reset();
+    byId('ttScanTitle').focus();
+  });
+  byId('ttScanUndoComplete').addEventListener('click', () => {
+    undoButton.click();
+    byId('ttDoneSync').textContent = byId('ttScanOutcome').textContent;
+    byId('ttScanUndoComplete').disabled = undoButton.hidden;
+    if (byId('ttScanOutcome').textContent === 'Previous timetable restored.') {
+      byId('ttScanTitle').textContent = 'Import undone';
+      byId('ttScanSubtitle').textContent = 'Your previous timetable is back.';
+      byId('ttScanComplete').querySelector('.tt-scan-summary').hidden = true;
+      completion = null;
+    }
+  });
+
+  function updateCompleteSync() {
+    if (!completion || completion.account !== account()) return;
+    const conflict = byId('syncConflictModal')?.classList.contains('open');
+    byId('ttDoneSync').textContent = !completion.queued ? 'Saved locally'
+      : conflict ? 'Conflict requires review'
+      : completion.confirmed ? 'Synced successfully'
+      : 'Saved locally · Pending synchronization';
+  }
+
+  window.addEventListener('attendify:cloud-synced', ({ detail }) => {
+    if (completion?.queued && completion.account === account() &&
+      detail?.dataRevision >= completion.dataRevision && detail.timetable === completion.timetable) {
+      completion.confirmed = true;
+      updateCompleteSync();
+    }
+  });
+  const conflictDialog = byId('syncConflictModal');
+  if (conflictDialog) new MutationObserver(updateCompleteSync).observe(conflictDialog, { attributes: true, attributeFilter: ['class'] });
   dialog.addEventListener('close', reset);
   importButton.addEventListener('click', () => {
     if (!assist.hidden || !mappingPanel.hidden || results.hidden) return;
@@ -1117,8 +1340,29 @@
     }
     undo = { previous, rawTimetable, state: appState, account: account(), after: JSON.stringify(plan.schedule), structuredRevision: structuredFile ? stateStamp() : null };
     undoButton.hidden = false;
-    dialog.close();
+    results.hidden = true;
     byId('ttScanOutcome').textContent = 'Imported ' + plan.added + ' classes.';
+    const oldRows = new Map(previous.map((row) => [row.id, row]));
+    byId('ttDoneAdded').textContent = plan.schedule.filter((row) => !oldRows.has(row.id)).length;
+    const updatedCount = plan.schedule.filter((row) => oldRows.has(row.id) &&
+      JSON.stringify(oldRows.get(row.id)) !== JSON.stringify(row)).length;
+    byId('ttDoneUpdated').parentElement.hidden = !updatedCount;
+    byId('ttDoneUpdated').textContent = updatedCount;
+    byId('ttDoneDays').textContent = new Set(plan.schedule.filter(row => row.recurrence === 'weekly').map(row => row.day)).size;
+    byId('ttDoneSkipped').textContent = draft.length - plan.added;
+    byId('ttScanComplete').querySelector('.tt-scan-summary').hidden = false;
+    byId('ttScanUndoComplete').disabled = false;
+    completion = {
+      account: account(),
+      queued: Boolean(!weighted && appState.cloudSyncEnabled !== false && appState.isSetupCompleted &&
+        (appState.subjects.length || appState.accountEmail)),
+      dataRevision: appState.dataRevision || 0,
+      timetable: JSON.stringify(appState.timetable),
+      confirmed: false,
+    };
+    description('');
+    setStage('complete');
+    updateCompleteSync();
   });
   undoButton.addEventListener('click', () => {
     const outcome = byId('ttScanOutcome');

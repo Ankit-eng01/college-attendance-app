@@ -24,7 +24,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
 
-  <link rel="stylesheet" href="timetable-scanner.css?v=20">
+  <link rel="stylesheet" href="timetable-scanner.css?v=2101">
   <style>
     /* =====================================================================
        ATTENDIFY DESIGN SYSTEM — UNIFIED TOKENS, LAYOUT & COMPONENTS
@@ -4585,25 +4585,51 @@
     </div>
   </div>
 
-  <dialog id="ttScanDialog" class="tt-scan-dialog" aria-labelledby="ttScanTitle">
-    <h2 id="ttScanTitle">Timetable scanner</h2>
-    <p id="ttScanPrivacy"></p>
-    <div class="tt-scan-upload">
-      <div id="ttScanSources" class="tt-scan-source-grid" aria-label="Timetable source">
-        <button id="ttScanPhoto" type="button" class="btn-quiet">Scan Photo</button>
-        <button id="ttScanPdf" type="button" class="btn-quiet">Import PDF</button>
-        <button id="ttScanXlsx" type="button" class="btn-quiet">Import Excel</button>
-        <button id="ttScanCsv" type="button" class="btn-quiet">Import CSV</button>
-        <button id="ttScanJson" type="button" class="btn-quiet">Import JSON</button>
+  <dialog id="ttScanDialog" class="tt-scan-dialog" aria-labelledby="ttScanTitle" data-stage="upload">
+    <header class="tt-scan-header">
+      <div class="tt-scan-nav">
+        <button id="ttScanBack" class="tt-icon-button" type="button" aria-label="Back">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 19-7-7 7-7M5 12h14"/></svg>
+        </button>
+        <span id="ttScanStep" class="tt-scan-step" aria-label="Step 1 of 4">01 / 04</span>
+        <button id="ttScanDismiss" class="tt-icon-button" type="button" aria-label="Close scanner">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg>
+        </button>
       </div>
-      <input id="ttScanFile" type="file" hidden aria-label="Timetable file" aria-describedby="ttScanLimit">
-      <a href="timetable-template.xlsx" download>Download the standard Excel template</a>
-      <a href="timetable-template.csv" download>Download the CSV template</a>
-      <label hidden>Take a photo
-        <input id="ttScanCamera" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" aria-describedby="ttScanLimit">
-      </label>
-      <small id="ttScanLimit"></small>
-      <div id="ttScanPreview"></div>
+      <h2 id="ttScanTitle" tabindex="-1">Scan timetable</h2>
+      <p id="ttScanSubtitle">Turn your timetable into a smart schedule.</p>
+    </header>
+
+    <div id="ttScanWorkspace" class="tt-scan-workspace">
+      <details id="ttScanDocument" class="tt-scan-document" hidden>
+        <summary>Original document</summary>
+        <div id="ttScanPreview"></div>
+      </details>
+      <div class="tt-scan-body">
+        <section id="ttScanUpload" aria-labelledby="ttScanUploadTitle">
+          <div id="ttScanDrop" class="tt-scan-upload">
+            <div class="tt-scan-illustration" aria-hidden="true">
+              <svg viewBox="0 0 120 92" fill="none">
+                <rect class="tt-art-frame" x="12" y="8" width="96" height="76" rx="14"/>
+                <path class="tt-art-corners" d="M23 30v-8h8m58 0h8v8m0 32v8h-8m-58 0h-8v-8"/>
+                <rect class="tt-art-paper" x="38" y="21" width="44" height="49" rx="6"/>
+                <path class="tt-art-lines" d="M46 32h18m-18 9h28m-28 8h28m-28 8h28m-15-16v16"/>
+                <path class="tt-art-beam" d="M29 46h62"/>
+              </svg>
+            </div>
+            <h3 id="ttScanUploadTitle">Upload timetable</h3>
+            <p>JPG, PNG, WebP, PDF, Excel, CSV or JSON</p>
+            <div class="tt-scan-actions tt-upload-actions">
+              <button id="ttScanCameraButton" type="button" class="btn-quiet">Capture photo</button>
+              <button id="ttScanBrowse" type="button" class="btn-primary">Browse files</button>
+            </div>
+            <small class="tt-drop-hint">Or drop a file here</small>
+          </div>
+          <input id="ttScanFile" type="file" hidden aria-label="Timetable file" aria-describedby="ttScanLimit">
+          <input id="ttScanCamera" type="file" hidden accept="image/jpeg,image/png,image/webp" capture="environment" aria-describedby="ttScanLimit">
+          <div id="ttScanFileActions" class="tt-scan-actions" hidden>
+            <button id="ttScanRemove" type="button" class="btn-quiet">Remove file</button>
+          </div>
       <details id="ttScanGrid" hidden>
         <summary>Adjust photo grid</summary>
         <p>Drag the boundary lines or enter their positions as percentages. Use one number for a straight line or two numbers separated by / for a slanted line.</p>
@@ -4614,14 +4640,47 @@
         <canvas id="ttScanGridView" aria-label="Photo with grid boundary overlay"></canvas>
         <button type="button" id="ttScanAdjusted" class="btn-primary">Scan adjusted grid</button>
       </details>
-    </div>
-    <div class="tt-scan-actions">
-      <button type="button" id="ttScanStart" class="btn-primary" disabled>Scan timetable</button>
-      <button type="button" id="ttScanAdd" class="btn-quiet">Enter Manually</button>
-      <button type="button" id="ttScanCancel" class="btn-quiet">Cancel</button>
-    </div>
-    <progress id="ttScanProgress" aria-label="Scanning timetable" hidden></progress>
-    <p id="ttScanStatus" role="status"></p>
+
+          <div class="tt-scan-extras">
+            <details>
+              <summary>Timetable templates</summary>
+              <div class="tt-scan-actions">
+                <a href="timetable-template.xlsx" download>Download Excel template</a>
+                <a href="timetable-template.csv" download>Download CSV template</a>
+              </div>
+            </details>
+            <details>
+              <summary>Scanning tips</summary>
+              <p>Use a clear original and include the entire timetable. Prefer a digital PDF or Excel file when available.</p>
+            </details>
+            <details>
+              <summary>Choose a specific format</summary>
+              <div id="ttScanSources" class="tt-scan-source-grid" aria-label="Timetable source">
+                <button id="ttScanPhoto" type="button" class="btn-quiet">Scan Photo</button>
+                <button id="ttScanPdf" type="button" class="btn-quiet">Import PDF</button>
+                <button id="ttScanXlsx" type="button" class="btn-quiet">Import Excel</button>
+                <button id="ttScanCsv" type="button" class="btn-quiet">Import CSV</button>
+                <button id="ttScanJson" type="button" class="btn-quiet">Import JSON</button>
+              </div>
+            </details>
+          </div>
+          <p id="ttScanPrivacy">Private · Processed on your device</p>
+          <small id="ttScanLimit"></small>
+          <div class="tt-scan-actions">
+            <button id="ttScanAdd" class="btn-quiet" type="button">Enter manually</button>
+            <button id="ttScanStart" class="btn-primary" type="button" disabled>Scan timetable</button>
+          </div>
+        </section>
+        <section id="ttScanLive" aria-labelledby="ttScanOperation" hidden>
+          <div class="tt-live-art" aria-hidden="true"><div class="tt-live-paper"></div><div class="tt-live-beam"></div></div>
+          <div class="tt-live-meta">
+            <h3 id="ttScanOperation">Loading document</h3>
+            <output id="ttScanElapsed" aria-live="off" aria-label="Elapsed processing time">0 s</output>
+          </div>
+          <progress id="ttScanProgress" aria-label="Processing timetable" hidden></progress>
+          <button id="ttScanCancel" class="btn-quiet" type="button">Cancel scan</button>
+        </section>
+        <p id="ttScanStatus" role="status"></p>
     <section id="ttImportMapping" aria-labelledby="ttImportMappingTitle" hidden>
       <h2 id="ttImportMappingTitle" tabindex="-1">Map timetable data</h2>
       <p>Choose a sheet role. For Excel grids, select Timetable grid and confirm the proposed block or enter its coordinates. A legend maps subject codes to names.</p>
@@ -4640,10 +4699,20 @@
       </div>
     </section>
     <section id="ttScanResults" aria-labelledby="ttScanReview" hidden>
-      <h2 id="ttScanReview">Review weekly classes</h2>
+      <h3 id="ttScanReview">Review weekly classes</h3>
+      <dl class="tt-scan-summary">
+        <div><dt>Detected</dt><dd id="ttScanDetected">0</dd></div>
+        <div><dt>Ready</dt><dd id="ttScanReady">0</dd></div>
+        <div><dt>Needs review</dt><dd id="ttScanNeedsReview">0</dd></div>
+        <div><dt>Selected</dt><dd id="ttScanSelected">0</dd></div>
+      </dl>
       <div class="tt-scan-filters">
         <label>Section <select id="ttScanSection" class="form-inp"></select></label>
         <label>Batch <select id="ttScanBatch" class="form-inp"></select></label>
+        <label>Day <select id="ttScanDayFilter" class="form-inp"><option value="">All days</option></select></label>
+        <label>Status <select id="ttScanReviewFilter" class="form-inp">
+          <option value="">All rows</option><option value="ready">Ready</option><option value="review">Needs review</option>
+        </select></label>
       </div>
       <div class="tt-scan-actions">
         <button type="button" id="ttScanEditSubjects" class="btn-quiet" hidden>Confirm subjects</button>
@@ -4651,26 +4720,47 @@
         <button type="button" id="ttImportSelectComplete" class="btn-quiet" hidden>Select complete visible rows</button>
         <button type="button" id="ttScanEditTimes" class="btn-quiet" hidden>Confirm time headers</button>
       </div>
+      <button id="ttScanAddReview" class="btn-quiet" type="button">Add missing class</button>
       <div id="ttScanRows"></div>
-      <div class="tt-scan-actions">
+      <p id="ttScanNoFiltered" hidden>No classes match these filters.</p>
+      <div class="tt-scan-actions tt-scan-sticky">
         <label>Import mode
           <select id="ttScanMode" class="form-inp">
             <option value="merge">Merge with timetable</option>
             <option value="replace">Replace weekly timetable</option>
           </select>
         </label>
-        <button type="button" id="ttScanImport" class="btn-primary" disabled>Confirm and Import</button>
+        <button type="button" id="ttScanImport" class="btn-primary" disabled>Import selected classes</button>
       </div>
       <p id="ttScanIssues" role="status"></p>
     </section>
+    <section id="ttScanComplete" class="tt-scan-complete" aria-labelledby="ttScanTitle" hidden>
+      <div class="tt-success-icon" aria-hidden="true">
+        <svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="21"/><path d="m15 24 6 6 12-13"/></svg>
+      </div>
+      <dl class="tt-scan-summary">
+        <div><dt>Classes added</dt><dd id="ttDoneAdded">0</dd></div>
+        <div hidden><dt>Classes updated</dt><dd id="ttDoneUpdated">0</dd></div>
+        <div><dt>Days scheduled</dt><dd id="ttDoneDays">0</dd></div>
+        <div><dt>Skipped</dt><dd id="ttDoneSkipped">0</dd></div>
+      </dl>
+      <p id="ttDoneSync" role="status">Saved locally</p>
+      <div class="tt-scan-actions">
+        <button id="ttScanViewTimetable" type="button" class="btn-primary">View my timetable</button>
+        <button id="ttScanUndoComplete" type="button" class="btn-quiet">Undo import</button>
+        <button id="ttScanAgain" type="button" class="btn-quiet">Scan another timetable</button>
+      </div>
+    </section>
+      </div>
+    </div>
   </dialog>
 
   <script src="calc.js?v=20261202p20" defer></script>
   <script src="phase20-core.js?v=20261202p20" defer></script>
-  <script src="app.js?v=20261202p19route3" defer></script>
+  <script src="app.js?v=20261203p21" defer></script>
   <script src="offline.js?v=20261202p20" defer></script>
   <script src="features.js?v=20261202p20" defer></script>
-  <script src="timetable-scanner.js?v=199" defer></script>
+  <script src="timetable-scanner.js?v=2101" defer></script>
   <script src="phase20.js?v=20261202p20" defer></script>
 </body>
 </html>

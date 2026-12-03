@@ -2541,6 +2541,7 @@ Created ${newSubjects.length} customized subjects for you.`);
           payload.expected_revision = null;
         }
         const fingerprint = window.AttendifyCalc.fingerprintState(structuredClone(payload.data));
+        const sentTimetable = JSON.stringify(payload.data.timetable);
         const response = await syncApiRequest('/push', payload);
         if (response.status === 409) return { ok: false, conflict: true };
         if (appState.syncCode !== payload.sync_code || appState.syncAuthKey !== payload.auth_token) {
@@ -2564,6 +2565,9 @@ Created ${newSubjects.length} customized subjects for you.`);
           updateCloudStatusUI();
           const lastSyncEl = document.getElementById('settingsLastSyncTime');
           if (lastSyncEl) lastSyncEl.textContent = new Date(appState.lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          window.dispatchEvent(new CustomEvent('attendify:cloud-synced', {
+            detail: { timetable: sentTimetable, dataRevision: payload.data.dataRevision },
+          }));
           return { ok: true, fingerprint };
         } else {
           lastSyncState = 'error';
@@ -3081,7 +3085,7 @@ Save this code to restore your courses on another phone or computer!`);
             window.location.reload();
           });
         }
-navigator.serviceWorker.register('./sw.js?v=20261202p19route2', { updateViaCache: 'none' })
+navigator.serviceWorker.register('./sw.js?v=20261203p21', { updateViaCache: 'none' })
           .then((reg) => {
             if (reg && typeof reg.update === 'function') reg.update().catch(() => {});
           })
