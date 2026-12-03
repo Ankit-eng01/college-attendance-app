@@ -7,24 +7,33 @@
 // 4. Non-GET requests: Direct bypass
 // ==========================================================================
 
-const CACHE_NAME = 'attendify-v48-on-device-scanner';
+const CACHE_NAME = 'attendify-v49-phase20-scanner-structured-import-neon-3';
 
 // Critical core assets to precache on install
 const PRECACHE_ASSETS = [
+  './calc.js?v=20261202p20',
+  './calc.js',
+  './phase20-core.js?v=20261202p20',
+  './phase20-core.js',
+  './app.js?v=20261202p19route3',
+  './app.js',
+  './offline.js?v=20261202p20',
+  './offline.js',
+  './features.js?v=20261202p20',
+  './features.js',
+  './phase20.js?v=20261202p20',
+  './phase20.js',
   './',
   './index.html',
-  './calc.js?v=20261130r20',
-  './calc.js',
-  './app.js?v=20261130r21',
-  './app.js',
-  './offline.js?v=20261130r20',
-  './offline.js',
-  './features.js?v=20261130r20',
-  './features.js',
-  './timetable-scanner.js?v=179',
-  './timetable-scanner.css?v=17',
-  './timetable-worker.js?v=5',
-  './timetable-parser.js?v=5',
+  './timetable-scanner.js?v=199',
+  './timetable-scanner.css?v=20',
+  './timetable-import.mjs',
+  './timetable-xlsx.mjs',
+  './timetable-grid.mjs',
+  './timetable-template.xlsx',
+  './timetable-template.csv',
+  './timetable-worker.js?v=7',
+  './timetable-parser.js?v=6',
   './scanner-assets/tesseract.min.js',
   './scanner-assets/worker.min.js',
   './scanner-assets/tesseract-core-lstm.wasm.js',
@@ -103,18 +112,18 @@ self.addEventListener('fetch', (event) => {
             });
             return networkResponse;
           }
-          const cached = await caches.match(request);
+          const cached = await caches.match(request, { cacheName: CACHE_NAME });
           if (cached) return cached;
-          const fallback = await caches.match('./index.html');
+          const fallback = await caches.match('./index.html', { cacheName: CACHE_NAME });
           if (fallback) return fallback;
-          return caches.match('./');
+          return caches.match('./', { cacheName: CACHE_NAME });
         })
         .catch(async () => {
-          const cached = await caches.match(request);
+          const cached = await caches.match(request, { cacheName: CACHE_NAME });
           if (cached) return cached;
-          const fallback = await caches.match('./index.html');
+          const fallback = await caches.match('./index.html', { cacheName: CACHE_NAME });
           if (fallback) return fallback;
-          return caches.match('./');
+          return caches.match('./', { cacheName: CACHE_NAME });
         })
     );
     return;
@@ -124,13 +133,13 @@ self.addEventListener('fetch', (event) => {
   if (url.origin === self.location.origin &&
       (url.pathname.startsWith(new URL('./scanner-assets/', self.location.href).pathname) ||
        ['/timetable-worker.js', '/timetable-parser.js'].some((name) => url.pathname.endsWith(name)))) {
-    event.respondWith(caches.match(request).then((cached) => cached || fetch(request)));
+    event.respondWith(caches.match(request, { cacheName: CACHE_NAME }).then((cached) => cached || fetch(request)));
     return;
   }
 
   // D. Static Assets (app.js, icons, fonts, manifest): Stale-While-Revalidate
   event.respondWith(
-    caches.match(request).then((cachedResponse) => {
+    caches.match(request, { cacheName: CACHE_NAME }).then((cachedResponse) => {
       const networkReq = url.origin === self.location.origin
         ? new Request(request, { cache: 'no-cache' })
         : request;

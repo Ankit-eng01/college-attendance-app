@@ -517,6 +517,289 @@
     return null;
   }
 
+  function photoTimeRanges(cells, includeSuggestions = false) {
+    function read(token) {
+      const explicit = /[AP]\.?M\.?$/i.test(token);
+      const clock = token.replace(/^(\d{1,2})(\d{2})(?=$|[AP])/i, (_, h, m) => h + ':' + m);
+      const normal = normalizeTime(clock);
+      if (!normal) return [];
+      const [hour, minute] = normal.split(':').map(Number);
+      const value = hour * 60 + minute;
+      if (explicit || hour > 12 || hour === 0) return [value];
+      return [hour === 12 ? minute : value, hour === 12 ? value : value + 720];
+    }
+    function readingOptions(reading) {
+      const normalized = reading.toUpperCase()
+        .replace(/(?<=\d{2})\.(?=[AP]\.?M\b)/g, (punctuation) => includeSuggestions ? '' : punctuation)
+        .replace(/(?<=\d)[,±](?=\d{2}\b)/g, ':')
+        .replace(/(?<=\d)\s*(?:A\.?M\.?|P\.?M\.?)/g, (suffix) => suffix.trim());
+      const match = /^\s*(\d{1,2}(?:[:.]\d{2}|\d{2})(?:[AP]\.?M\.?)?)\s*(?:[-–—]|\s)\s*(\d{1,2}(?:[:.]\d{2}|\d{2})(?:[AP]\.?M\.?)?)\s*$/.exec(normalized)
+        ?? /^\s*(\d{1,2}[:.]\d{2}(?:[AP]\.?M\.?)?)\s*(\d{1,2}[:.]\d{2}(?:[AP]\.?M\.?)?)\s*$/.exec(normalized);
+      if (!match) return [];
+      return read(match[1]).flatMap((start) =>
+        read(match[2]).filter((end) => end > start && end - start <= 240).map((end) => ({ start, end })));
+    }
+    const readings = cells.map(({ text, alternatives = [] }) => [text, ...alternatives].map(readingOptions));
+    const candidates = readings.map((options, index) => {
+      const focused = readingOptions(cells[index].focused ?? '');
+      // A second alternate crop can confirm a candidate, but does not count as an independent engine vote.
+      const supported = options[0].length && focused.length
+        ? options[0].filter((a) => focused.some((b) => a.start === b.start && a.end === b.end))
+        : [];
+      return [...new Map((supported.length ? supported : [...options.flat(), ...focused]).map((value) =>
+        [value.start + ':' + value.end, value])).values()];
+    });
+    const usable = candidates.map((options, index) => ({ options, index })).filter(({ options }) => options.length);
+    const possible = usable.map(({ options }) => new Set(options));
+    for (let i = 1; i < usable.length; i++) for (const option of possible[i]) {
+      if (![...possible[i - 1]].some((before) => before.end <= option.start)) possible[i].delete(option);
+    }
+    for (let i = usable.length - 2; i >= 0; i--) for (const option of possible[i]) {
+      if (![...possible[i + 1]].some((after) => option.end <= after.start)) possible[i].delete(option);
+    }
+    const clock = (value) => String(Math.floor(value / 60)).padStart(2, '0') + ':' + String(value % 60).padStart(2, '0');
+    const result = cells.map(() => null);
+    usable.forEach(({ index }, i) => {
+      const ranked = [...possible[i]].map((range) => {
+        const agreeing = (values) => values.filter((item) => item.start === range.start && item.end === range.end).length;
+        const support = readings[index].filter((values) => agreeing(values)).length;
+        const left = usable[i - 1]?.index === index - 1 &&
+          [...possible[i - 1]].some((option) => option.end === range.start);
+        const right = usable[i + 1]?.index === index + 1 &&
+          [...possible[i + 1]].some((option) => option.start === range.end);
+        return { range, score: support * 2 + Number(left) + Number(right) +
+          Number(agreeing(readingOptions(cells[index].focused ?? '')) > 0) };
+      }).sort((a, b) => b.score - a.score);
+      if (!ranked.length || (ranked.length > 1 && (!includeSuggestions || ranked[0].score === ranked[1].score))) return;
+      const { start, end } = ranked[0].range;
+      let verifiedStart = ranked.length === 1, verifiedEnd = ranked.length === 1;
+      if (cells[index].alternatives) {
+        const votes = (key, value) => readings[index].filter((values) => values.some((option) => option[key] === value)).length;
+        const before = usable[i - 1]?.index === index - 1 && possible[i - 1].size > 0 &&
+          [...possible[i - 1]].every((option) => option.end === start);
+        const after = usable[i + 1]?.index === index + 1 && possible[i + 1].size > 0 &&
+          [...possible[i + 1]].every((option) => option.start === end);
+        verifiedStart &&= before || votes('start', start) >= 2;
+        verifiedEnd &&= after || votes('end', end) >= 2;
+      }
+      if (verifiedStart && verifiedEnd) result[index] = { start: clock(start), end: clock(end) };
+      else if (includeSuggestions) result[index] = { start: clock(start), end: clock(end), verifiedStart, verifiedEnd };
+    });
+    let previous = null;
+    const conflicts = new Set();
+    for (const [index, period] of result.entries()) {
+      if (!period) continue;
+      if (previous !== null && result[previous].end > period.start) {
+        conflicts.add(previous);
+        conflicts.add(index);
+      }
+      previous = index;
+    }
+    for (const index of conflicts) result[index] = null;
+    return result;
+  }
+
+  function corroborateLegendName(id, reads) {
+    const candidates = new Map();
+    const evidence = [];
+    for (const reading of reads) {
+      let name = reading.raw.normalize('NFKC').trim()
+        .replace(/^[|‘’“”]+\s*|\s*[=+|]+$/g, '');
+      // Strip OCR debris only where the independently read code anchors the suffix.
+      const suffix = new RegExp('(?:[({\\[]\\s*' + id + '\\s*[)\\]}]?|' + id + '\\s*[)\\]}])\\.?$', 'i');
+      name = name.replace(suffix, '').replace(/\s+/g, ' ').trim();
+      if (!/[A-Za-z]{3,}\s+[A-Za-z]{2,}/.test(name) || /[({\[\]})]/.test(name)) continue;
+      const key = name.toLocaleLowerCase('en').replace(/[^a-z0-9]/g, '');
+      if (!candidates.has(key)) candidates.set(key, { name, engines: new Set() });
+      candidates.get(key).engines.add(reading.engine);
+      evidence.push({ ...reading, name });
+    }
+    const agreed = [...candidates.values()].filter((value) => value.engines.size > 1);
+    return { name: agreed.length === 1 ? agreed[0].name : null, verified: agreed.length === 1 && candidates.size === 1, evidence };
+  }
+
+  function photoLegend(rows, body, fieldRepair) {
+    const names = new Map(), conflicting = new Set(), unconfirmed = new Set();
+    const provenance = Object.create(null);
+    const codePattern = /^[A-Z][A-Z0-9]{1,6}$/;
+    const visibleCodes = new Set(body.flatMap((row) => row.slice(1).flatMap((cell) =>
+      [cell.text, ...(cell.alternatives ?? [])].flatMap((text) => {
+        const reading = text.toUpperCase().trim();
+        const simple = /^([A-Z][A-Z0-9]{1,6})(?:\s+(?:LAB|PRACTICAL))?$/.exec(reading);
+        if (simple) {
+          const split = /^([A-Z][A-Z0-9]{1,6}?)(?:LAB|PRACTICAL)$/.exec(simple[1]);
+          return split ? [simple[1], split[1]] : [simple[1]];
+        }
+        return [...reading.matchAll(/\b[A-Z][0-9]+\s*\(\s*([A-Z][A-Z0-9]{1,6})\s*\)/g)]
+          .map((match) => match[1]);
+      }))));
+    const header = rows.findIndex((row) => row.some(({ text }) => /sub.{1,4}ct\s+code/i.test(text)));
+    if (header < 0) return { names, unconfirmed, provenance };
+    const headings = rows[header];
+    for (const row of rows.slice(header + 1)) {
+      for (let col = 0; col < row.length - 1; col++) {
+        if (!/code/i.test(headings[col]?.text) || /faculty|code/i.test(headings[col + 1]?.text)) continue;
+        const labels = [row[col + 1].text, ...(row[col + 1].alternatives ?? [])].map((value) => value.trim());
+        const label = labels.find((value) => /[A-Za-z]{3,}\s+[A-Za-z]{2,}/.test(value)) ?? '';
+        const suffixPattern = /[(\[{]\s*([A-Z][A-Z0-9]{1,6})\s*\)?\.?$/;
+        const suffix = (fieldRepair ? new RegExp(suffixPattern.source, 'i') : suffixPattern).exec(label)?.[1].toUpperCase();
+        const reads = [row[col].text, ...(row[col].alternatives ?? [])];
+        const codes = [...new Set(reads.flatMap((text) => {
+          const reading = text.trim().toUpperCase();
+          return [reading.replace(/[^A-Z0-9]/g, ''), ...reading.split(/[^A-Z0-9]+/)]
+            .filter((id) => codePattern.test(id));
+        }))];
+        const matched = codes.filter((code) => visibleCodes.has(code));
+        const id = fieldRepair
+          ? (suffix && codes.includes(suffix) ? suffix : matched.length === 1 ? matched[0] : codes.length === 1 ? codes[0] : null)
+          : (suffix && (codes.includes(suffix) || visibleCodes.has(suffix)) ? suffix : !suffix && matched.length === 1 ? matched[0] : null);
+        if (!id) continue;
+        let name = label.replace(fieldRepair ? /\s*[(\[{]\s*[A-Z][A-Z0-9]{1,6}\s*\)?\.?$/i
+          : /\s*[(\[{][A-Z][A-Z0-9]{1,6}\)?\.?$/, '').trim();
+        if (!/[A-Za-z]{3,}\s+[A-Za-z]{2,}/.test(name)) continue;
+        const key = (value) => value.replace(/\s*[(\[{].*$/, '').replace(/[^a-z0-9]/gi, '').toLowerCase();
+        const rawReads = fieldRepair ? row[col + 1].nameReads : null;
+        if (rawReads?.length) {
+          const consensus = corroborateLegendName(id, rawReads);
+          provenance[id] = {
+            verified: consensus.verified,
+            reads: rawReads,
+            normalizedCandidates: consensus.evidence.map(({ engine, region, name }) => ({ engine, region, name })),
+          };
+          if (consensus.name) name = consensus.name;
+          if (!consensus.verified) unconfirmed.add(id);
+        } else if (fieldRepair && labels.some((value) => value !== label && key(value) !== key(label))) unconfirmed.add(id);
+        if (names.has(id) && names.get(id) !== name) conflicting.add(id);
+        else names.set(id, name);
+      }
+    }
+    for (const id of conflicting) {
+      names.delete(id);
+      if (provenance[id]) provenance[id].verified = false;
+    }
+    return { names, unconfirmed, provenance };
+  }
+
+  function photoWeekdays(rows, fieldRepair) {
+    const days = rows.map((row) => {
+      const cell = row[0];
+      return new Set([cell.text, ...(cell.alternatives ?? [])].map(dayIndex).filter((day) => day >= 0));
+    });
+    const known = days.flatMap((values, index) => values.size === 1 ? [{ index, day: [...values][0] }] : []);
+    const dayAt = days.map((values) => values.size === 1 ? [...values][0] : null);
+    // A bracketed gap can only be assigned if each intervening physical row consumes exactly one weekday.
+    // Require a consistently ordered set of anchors and leave conflicts, skipped days and open ends unresolved.
+    if (!fieldRepair || known.length < 3 || known.some((value, i) => i && value.day <= known[i - 1].day)) return dayAt;
+    for (let i = 1; i < known.length; i++) {
+      const before = known[i - 1], after = known[i];
+      if (after.day - before.day !== after.index - before.index) continue;
+      for (let index = before.index + 1; index < after.index; index++) {
+        if (days[index].size === 0 && rows[index].some((cell) => cell.first > 0 && cell.text && !breakPattern.test(cell.text))) {
+          dayAt[index] = before.day + index - before.index;
+        }
+      }
+    }
+    return dayAt;
+  }
+
+  function parsePhotoGrid({ rows, legend }, { fieldRepair = false } = {}) {
+    if (!rows.length) return { entries: [], warnings: [] };
+    const [head, ...body] = rows;
+    if (head.length < 4 || ![head[0].text, ...(head[0].alternatives ?? [])].some((label) => /^[tf]ime$/i.test(label.trim()))) return { entries: [], warnings: [] };
+    const periods = photoTimeRanges(head.slice(1), fieldRepair);
+    const { names, unconfirmed, provenance } = photoLegend(legend, body, fieldRepair);
+    const weekdays = photoWeekdays(body, fieldRepair);
+    if (weekdays.filter((day) => day !== null).length < 2) return { entries: [], warnings: [] };
+    const entries = [];
+    for (const [rowIndex, row] of body.entries()) {
+      const day = weekdays[rowIndex];
+      for (const [index, cell] of row.slice(1).entries()) {
+        const readings = [cell.text, ...(cell.alternatives ?? [])].map((value) =>
+          value.trim().toUpperCase().replace(/\)[Il1|,;]+\s*(?=[A-Z][0-9]+\s*\()/g, ') / '));
+        const known = readings.filter((value) => names.has(value));
+        const annotated = readings.filter((value) => /\b[A-Z][0-9]+\s*\(\s*[A-Z][A-Z0-9]{1,6}\s*\)/.test(value));
+        const alphabet = ['CG', 'DO', 'IL1', 'O0', 'SZ2', 'B8'];
+        const fromLegend = [...names.keys()].filter((id) => readings.some((value) => {
+          if (value.length !== id.length || value.length < 2) return false;
+          const differences = [...value].flatMap((symbol, position) => symbol === id[position] ? [] : [[symbol, id[position]]]);
+          return differences.length === 1 && alphabet.some((group) => differences[0].every((symbol) => group.includes(symbol)));
+        }));
+        const suggestion = fieldRepair && !known.length && fromLegend.length === 1 ? fromLegend[0] : null;
+        const text = annotated[0] ?? known[0] ?? suggestion ?? readings[0];
+        if (!text || breakPattern.test(text)) continue;
+        const batches = [...text.matchAll(/\b([A-Z][0-9]+)\s*\(\s*([A-Z][A-Z0-9]{1,6})\s*\)/g)];
+        let normal = /^([A-Z][A-Z0-9]{1,6})(?:\s+(LAB|PRACTICAL))?$/.exec(text);
+        if (!batches.length && normal && !names.has(normal[1]) && !normal[2]) {
+          const split = /^([A-Z][A-Z0-9]{1,6}?)(LAB|PRACTICAL)$/.exec(normal[1]);
+          if (split && names.has(split[1])) normal = split;
+        }
+        if (!batches.length && (!normal || (!names.has(normal[1]) && (fieldRepair ? !(cell.confidence >= 83) : cell.confidence < 83)))) continue;
+        // Two symbols are especially vulnerable to clipping. Require both reads to agree
+        // before proposing a short code from a photograph.
+        if (!batches.length && normal[1].length < 3 &&
+            (!names.has(normal[1]) || readings.filter((value) => value === normal[1]).length < 2) && !suggestion) continue;
+        if (day === null && !batches.length && !names.has(normal?.[1])) continue;
+        const begin = periods[cell.first - 1], finish = periods[cell.last - 1];
+        const ambiguousSpan = batches.length && cell.first === cell.last
+          && [row[index], row[index + 2]].some((neighbor) => /\b[A-Z][0-9]+\s*\(/i.test(neighbor?.text ?? ''));
+        const continuous = !ambiguousSpan && begin && finish && periods.slice(cell.first, cell.last).every((period, index) =>
+          period && periods[cell.first - 1 + index]?.end === period.start);
+        const spanUncertain = continuous && periods.slice(cell.first, cell.last).some((period, index) =>
+          period.verifiedStart === false || periods[cell.first - 1 + index]?.verifiedEnd === false);
+        const items = batches.length ? batches.map((match) => ({ id: match[2], batch: match[1], isLab: true }))
+          : [{ id: normal[1], batch: null, isLab: Boolean(normal[2]) }];
+        if (batches.length && new Set(items.map(({ batch }) => batch)).size !== items.length) continue;
+        for (const { id, batch, isLab } of items) {
+          const name = names.get(id);
+          const entry = draft({
+            day, subjectName: name ?? '', subjectCode: id, batch,
+            start: continuous ? begin.start : null, end: continuous ? finish.end : null,
+            period: cell.first, periodEnd: cell.last,
+            classType: isLab || /\blab\b/i.test(name ?? '') ? 'lab' : null, pattern: 'weekly',
+          }, [{ confidence: cell.confidence }]);
+          if (!name || unconfirmed.has(id)) entry.uncertain.push('subjectName');
+          if (suggestion && !batches.length) entry.uncertain.push('subjectCode');
+          if (continuous && begin.verifiedStart === false) entry.uncertain.push('start');
+          if (continuous && finish.verifiedEnd === false) entry.uncertain.push('end');
+          if (spanUncertain) entry.uncertain.push('start', 'end');
+          if (new Set(known).size > 1 || new Set(annotated).size > 1) entry.uncertain.push('recognition');
+          if (day === null) entry.uncertain.push('day');
+          if (batches.length && ((/\//.test(text) && batches.length < 2) || new Set(annotated).size > 1)) entry.uncertain.push('batch');
+          if (fieldRepair) entry.uncertain = [...new Set(entry.uncertain)];
+          entries.push(entry);
+        }
+      }
+    }
+    const timeColumns = head.slice(1).map((cell, index) => ({
+      number: cell.first,
+      start: periods[index]?.start ?? '',
+      end: periods[index]?.end ?? '',
+      disputed: !periods[index] || periods[index].verifiedStart === false || periods[index].verifiedEnd === false,
+      break: !entries.some((entry) => entry.period <= cell.first && entry.periodEnd >= cell.first) &&
+        body.some((row) => row.some((item) => item.first === cell.first && item.last === cell.first &&
+          [item.text, ...(item.alternatives ?? [])].some((text) => /^(?:lunch|break|recess)(?:\s|$)/i.test(text.trim())))),
+    }));
+    return { entries, subjectLegend: Object.fromEntries(names), timeColumns,
+      ...(fieldRepair && { subjectEvidence: provenance }), warnings: entries.length
+      ? ['Check this photographed grid against the timetable. Resolve blank or uncertain fields before selecting classes.'] : [] };
+  }
+
+  function advancedGridRejection(candidate) {
+    if (!candidate.timeColumns?.some((period) => period.start && period.end && !period.break && !period.disputed) ||
+        !Object.keys(candidate.subjectEvidence ?? {}).length) return 'unverified-headers-or-legend';
+    const timed = candidate.entries.filter((row) => Number.isInteger(row.day) && row.start && row.end);
+    if (!timed.some((row) => candidate.subjectEvidence[row.subjectCode] && !row.uncertain.includes('subjectCode'))) {
+      return 'no-anchored-classes';
+    }
+    for (const [index, row] of timed.entries()) for (const other of timed.slice(index + 1)) {
+      const sameAudience = !row.batch || !other.batch || row.batch === other.batch;
+      if (sameAudience && row.day === other.day && row.start < other.end && other.start < row.end) {
+        return 'contradictory-grid';
+      }
+    }
+    return null;
+  }
+
   function parseTimetable(pages) {
     const entries = [];
     const warnings = [];
@@ -551,6 +834,6 @@
     return { entries: entries.slice(0, 100), warnings: [...new Set(warnings)] };
   }
 
-  if (typeof module === 'object' && module.exports) module.exports = { parseTimetable, parseRuledPdf, courseCode, normalizeTime };
-  else root.AttendifyTimetableParser = { parseTimetable, parseRuledPdf };
+  if (typeof module === 'object' && module.exports) module.exports = { parseTimetable, parseRuledPdf, parsePhotoGrid, photoTimeRanges, courseCode, normalizeTime, advancedGridRejection, corroborateLegendName };
+  else root.AttendifyTimetableParser = { parseTimetable, parseRuledPdf, parsePhotoGrid, advancedGridRejection };
 })(globalThis);

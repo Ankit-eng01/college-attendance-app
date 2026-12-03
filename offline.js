@@ -167,6 +167,15 @@
         notifPrefs: s.notifPrefs && typeof s.notifPrefs === 'object' ? s.notifPrefs : {},
         notifications: Array.isArray(s.notifications) ? s.notifications : [],
         simScenarios: Array.isArray(s.simScenarios) ? s.simScenarios : [],
+        // Phase 20 fields must travel with whole-document sync. Older clients
+        // can ignore them, but they must not silently erase them on re-push.
+        schemaVersion: s.schemaVersion || 20,
+        attendancePolicy: s.attendancePolicy && typeof s.attendancePolicy === 'object' ? s.attendancePolicy : {},
+        onboardingVersion: s.onboardingVersion || 0,
+        onboardingCompletedAt: s.onboardingCompletedAt || '',
+        dataRevision: s.dataRevision || 0,
+        scheduleMode: s.scheduleMode === 'timetable' ? 'timetable' : 'calendar',
+        syncMeta: s.syncMeta && typeof s.syncMeta === 'object' ? s.syncMeta : {},
         localUpdatedAt: toInt(s.localUpdatedAt, 0),
         device: device || {},
         lastUpdated: nowISO || new Date().toISOString()

@@ -19,7 +19,21 @@
   const MAX_SUBJECTS = 50;
   const MAX_HISTORY = 5000;
   const VALID_CATEGORIES = ['theory', 'lab', 'elective', 'tutorial', 'other'];
-  const VALID_STATUSES = ['present', 'absent', 'off', 'none'];
+  // Canonical Phase 20 statuses. 'off' is the legacy spelling of 'cancelled'
+  // and is normalised on read so old backups keep loading.
+  const CANONICAL_STATUSES = ['present', 'absent', 'medical', 'od', 'excused', 'cancelled', 'none'];
+  const VALID_STATUSES = CANONICAL_STATUSES.concat(['off']);
+  const POLICY_STATUSES = ['medical', 'od', 'excused'];
+  const POLICY_OUTCOMES = ['excluded', 'present', 'absent'];
+  const DEFAULT_ATTENDANCE_POLICY = Object.freeze({
+    version: 1,
+    medical: 'excluded',
+    od: 'excluded',
+    excused: 'excluded',
+    cancelled: 'excluded',
+    durationWeighting: false,
+    categoryUnits: Object.freeze({ theory: 1, lab: 1, tutorial: 1, other: 1, elective: 1 })
+  });
   const THEME_IDS = ['graphite', 'sapphire', 'obsidian'];
   const LEGACY_THEMES = { 'navy-purple': 'graphite', 'violet': 'sapphire', 'amoled': 'obsidian' };
 
@@ -50,6 +64,157 @@
 
   function round1(n) {
     return Math.round(n * 10) / 10;
+  }
+
+  function round2(n) {
+    return Math.round(n * 100) / 100;
+  }
+
+  /**
+   * Session units are credit weights, not class counts. Existing records
+   * default to 1 so legacy attendance percentages are unchanged.
+   */
+  function clampUnits(value, fallback) {
+    const fb = typeof fallback === 'number' ? fallback : 1;
+    const n = toNumber(value, fb);
+    if (!Number.isFinite(n)) return 1;
+    return Math.min(24, Math.max(0.5, round2(n)));
+  }
+
+  function sanitizeAttendancePolicy(raw) {
+    const p = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const outcome = (value, fallback) => {
+      const v = String(value || '').toLowerCase();
+      return POLICY_OUTCOMES.includes(v) ? v : fallback;
+    };
+    const srcUnits = p.categoryUnits && typeof p.categoryUnits === 'object' ? p.categoryUnits : {};
+    const categoryUnits = {};
+    Object.keys(DEFAULT_ATTENDANCE_POLICY.categoryUnits).forEach((key) => {
+      categoryUnits[key] = clampUnits(srcUnits[key], DEFAULT_ATTENDANCE_POLICY.categoryUnits[key]);
+    });
+    return {
+      version: clampInt(p.version, 1, 20, 1),
+      medical: outcome(p.medical, 'excluded'),
+      od: outcome(p.od, 'excluded'),
+      excused: outcome(p.excused, 'excluded'),
+      // A cancelled class never counts, regardless of the supplied value.
+      cancelled: 'excluded',
+      durationWeighting: Boolean(p.durationWeighting),
+      categoryUnits
+    };
+  }
+
+  function normalizeStatus(value) {
+    const raw = String(value === null || value === undefined ? '' : value).trim().toLowerCase();
+    if (raw === 'off') return 'cancelled';
+    return CANONICAL_STATUSES.includes(raw) ? raw : 'none';
+  }
+
+  /** Resolve how a status is counted under the active policy. */
+  function statusOutcome(policy, status) {
+    const p = sanitizeAttendancePolicy(policy);
+    const canonical = normalizeStatus(status);
+    if (canonical === 'present') return 'present';
+    if (canonical === 'absent') return 'absent';
+    if (POLICY_STATUSES.includes(canonical)) return p[canonical];
+    return 'excluded';
+  }
+
+  function contributionFor(status, units, policy) {
+    const amount = clampUnits(units, 1);
+    const outcome = statusOutcome(policy, status);
+    return {
+      status: normalizeStatus(status),
+      units: amount,
+      outcome,
+      credited: outcome === 'present' ? amount : 0,
+      counted: outcome === 'excluded' ? 0 : amount
+    };
+  }
+
+  function subjectUnitWeight(subject, policy) {
+    const s = subject && typeof subject === 'object' ? subject : {};
+    const p = sanitizeAttendancePolicy(policy);
+    if (s.unitWeight !== undefined && s.unitWeight !== null && s.unitWeight !== '') {
+      return clampUnits(s.unitWeight, 1);
+    }
+    const category = VALID_CATEGORIES.includes(String(s.category || '').toLowerCase())
+      ? String(s.category).toLowerCase() : 'theory';
+    return clampUnits(p.categoryUnits[category], 1);
+  }
+
+  function unitsForDuration(start, end) {
+    const a = timeToMinutes(start);
+    const b = timeToMinutes(end);
+    if (a === null || b === null || b <= a) return null;
+    return clampUnits((b - a) / 60, 1);
+  }
+
+  /**
+   * Resolve the contribution a single session makes. Stored credited/counted
+   * snapshots win so policy changes never rewrite history silently.
+   */
+  function sessionContribution(entry, subject, policy) {
+    const e = entry && typeof entry === 'object' ? entry : { status: entry };
+    const p = sanitizeAttendancePolicy(policy);
+    let units = e.units !== undefined && e.units !== null ? clampUnits(e.units, 1) : subjectUnitWeight(subject, p);
+    if (p.durationWeighting && e.durationWeighted === true) {
+      const durationUnits = unitsForDuration(e.start, e.end);
+      if (durationUnits !== null) units = durationUnits;
+    }
+    const derived = contributionFor(e.status, units, p);
+    if (e.creditedUnits !== undefined && e.creditedUnits !== null) {
+      derived.credited = round2(Math.max(0, toNumber(e.creditedUnits, derived.credited)));
+    }
+    if (e.countedUnits !== undefined && e.countedUnits !== null) {
+      derived.counted = round2(Math.max(0, toNumber(e.countedUnits, derived.counted)));
+    }
+    if (derived.counted < derived.credited) derived.counted = derived.credited;
+    return derived;
+  }
+
+  /**
+   * Idempotent migration: attach stable snapshots to legacy sessions without
+   * changing any aggregate. A second run produces byte-identical metadata.
+   */
+  function migrateAttendanceState(raw) {
+    const st = raw && typeof raw === 'object' ? raw : {};
+    const policy = sanitizeAttendancePolicy(st.attendancePolicy);
+    const subjects = Array.isArray(st.subjects) ? st.subjects : [];
+    const subjectById = {};
+    subjects.forEach((s) => { if (s && s.id) subjectById[s.id] = s; });
+    const stamp = (status, units, subjectId) => {
+      const sub = subjectById[subjectId];
+      return contributionFor(status, units === undefined ? subjectUnitWeight(sub, policy) : units, policy);
+    };
+    if (Array.isArray(st.history)) {
+      st.history.forEach((h) => {
+        if (!h || typeof h !== 'object') return;
+        if (h.creditedUnits !== undefined && h.countedUnits !== undefined) return;
+        const c = stamp(h.status, h.units, h.subId);
+        h.units = c.units;
+        h.creditedUnits = c.credited;
+        h.countedUnits = c.counted;
+      });
+    }
+    if (st.calendar && typeof st.calendar === 'object') {
+      Object.keys(st.calendar).forEach((date) => {
+        const day = st.calendar[date];
+        if (!day || typeof day !== 'object' || !day.entries) return;
+        if (!day.entryMeta || typeof day.entryMeta !== 'object') day.entryMeta = {};
+        Object.keys(day.entries).forEach((subId) => {
+          const meta = day.entryMeta[subId];
+          if (meta && meta.creditedUnits !== undefined && meta.countedUnits !== undefined) return;
+          const c = stamp(day.entries[subId], meta && meta.units, subId);
+          day.entryMeta[subId] = {
+            units: c.units,
+            creditedUnits: c.credited,
+            countedUnits: c.counted
+          };
+        });
+      });
+    }
+    return st;
   }
 
   function percentage(attended, total) {
@@ -104,11 +269,13 @@
 
   function stats(subject, globalTarget) {
     const s = subject || {};
-    const attended = Math.max(0, Math.trunc(toNumber(s.attended, 0)));
-    let total = Math.max(0, Math.trunc(toNumber(s.total, 0)));
+    // attended/total are credit-weighted units. Legacy records carry whole
+    // class counts, so their percentages are unchanged under default units.
+    const attended = round2(Math.max(0, toNumber(s.attended, 0)));
+    let total = round2(Math.max(0, toNumber(s.total, 0)));
     if (total < attended) total = attended;
     const target = clampTarget(s.target === undefined ? globalTarget : s.target, clampTarget(globalTarget));
-    const missed = Math.max(0, total - attended);
+    const missed = round2(Math.max(0, total - attended));
     const hasData = total > 0;
     const pctNum = percentage(attended, total);
     const isShort = hasData && pctNum < target;
@@ -119,6 +286,10 @@
     return {
       attended,
       total,
+      // Explicit Phase 20 names: credited = attended units, counted = held units.
+      credited: attended,
+      counted: total,
+      units: total,
       missed,
       target,
       hasData,
@@ -144,17 +315,26 @@
   function project(subject, scenario, globalTarget) {
     const s = subject || {};
     const sc = scenario || {};
-    const attended = Math.max(0, Math.trunc(toNumber(s.attended, 0)));
-    const total = Math.max(attended, Math.trunc(toNumber(s.total, 0)));
+    const attended = round2(Math.max(0, toNumber(s.attended, 0)));
+    const total = round2(Math.max(attended, toNumber(s.total, 0)));
     const target = clampTarget(s.target === undefined ? globalTarget : s.target, clampTarget(globalTarget));
 
     const attend = Math.min(MAX_CLASSES, Math.max(0, Math.trunc(toNumber(sc.attend, 0))));
     const miss = Math.min(MAX_CLASSES, Math.max(0, Math.trunc(toNumber(sc.miss, 0))));
-
-    const newAttended = attended + attend;
-    const newTotal = total + attend + miss;
+    // Scenario inputs are class counts; each class contributes the subject's
+    // current credit weight unless a per-scenario override is supplied.
+    const unit = sc.unit !== undefined && sc.unit !== null
+      ? clampUnits(sc.unit, 1)
+      : subjectUnitWeight(s, sanitizeAttendancePolicy(sc.policy || {}));
+    const newAttended = round2(attended + attend * unit);
+    const newTotal = round2(total + (attend + miss) * unit);
     const pctNum = percentage(newAttended, newTotal);
     const current = stats(s, target);
+    const neededUnitsAfter = classesNeeded(newAttended, newTotal, target);
+    // Scenario inputs are class counts. Convert engine unit arithmetic back
+    // to class counts for simulator wording while retaining unit totals.
+    const neededAfter = neededUnitsAfter === null ? null : (neededUnitsAfter === 0 ? 0 : Math.max(1, Math.ceil(neededUnitsAfter / unit)));
+    const safeUnitsAfter = safeBunks(newAttended, newTotal, target);
 
     return {
       attended: newAttended,
@@ -165,8 +345,11 @@
       meets: pctNum !== null && pctNum >= target,
       delta: pctNum === null ? 0 : pctNum - (current.exactPct || 0),
       target,
-      neededAfter: classesNeeded(newAttended, newTotal, target),
-      safeBunksAfter: safeBunks(newAttended, newTotal, target),
+      neededAfter,
+      neededUnitsAfter,
+      safeBunksAfter: Math.floor(safeUnitsAfter / unit),
+      safeUnitsAfter,
+      unit,
       risk: riskLevel(pctNum, target, newTotal > 0)
     };
   }
@@ -199,7 +382,9 @@
       subjects: list.length,
       attended,
       conducted,
-      missed: Math.max(0, conducted - attended),
+      credited: attended,
+      counted: conducted,
+      missed: round2(Math.max(0, conducted - attended)),
       hasData: conducted > 0,
       pctNum: pctNum === null ? null : pctNum,
       percentage: pctNum === null ? '--' : pctNum.toFixed(1),
@@ -322,8 +507,14 @@
   // Attendance log handling (history + calendar produce one daily ledger)
   // ---------------------------------------------------------------
   function buildDailyLedger(state) {
-    const ledger = {}; // date -> { present, absent, entries: {subId: status} }
+    // date -> { present, absent, credited, counted, entries, contributions }
+    // present/absent are kept as credit-weighted units (1 unit per legacy class).
+    const ledger = {};
     const st = state || {};
+    const policy = sanitizeAttendancePolicy(st.attendancePolicy);
+    const subjects = Array.isArray(st.subjects) ? st.subjects : [];
+    const subjectById = {};
+    subjects.forEach((s) => { if (s && s.id) subjectById[s.id] = s; });
     const calendar = st.calendar && typeof st.calendar === 'object' ? st.calendar : {};
     const holidayDates = new Set();
     const offPairs = new Set();
@@ -334,26 +525,44 @@
       if (day.isHoliday) holidayDates.add(date);
       if (day.entries && typeof day.entries === 'object') {
         Object.keys(day.entries).forEach((subId) => {
-          if (day.entries[subId] === 'off') offPairs.add(`${date}:${subId}`);
+          if (normalizeStatus(day.entries[subId]) === 'cancelled') offPairs.add(`${date}:${subId}`);
         });
       }
     });
 
     const ensure = (date) => {
-      if (!ledger[date]) ledger[date] = { present: 0, absent: 0, entries: {} };
+      if (!ledger[date]) {
+        ledger[date] = { present: 0, absent: 0, credited: 0, counted: 0, entries: {}, contributions: {} };
+      }
       return ledger[date];
+    };
+
+    const addContribution = (date, subId, status, meta) => {
+      const c = sessionContribution(Object.assign({ status }, meta || {}), subjectById[subId], policy);
+      if (c.counted <= 0) return;
+      const bucket = ensure(date);
+      if (subId && bucket.contributions[subId]) return; // duplicate entry: keep the first
+      if (subId) {
+        bucket.entries[subId] = normalizeStatus(status);
+        bucket.contributions[subId] = c;
+      }
+      bucket.credited = round2(bucket.credited + c.credited);
+      bucket.counted = round2(bucket.counted + c.counted);
+      bucket.present = bucket.credited;
+      bucket.absent = round2(bucket.counted - bucket.credited);
     };
 
     (Array.isArray(st.history) ? st.history : []).forEach((h) => {
       if (!h || !isValidISODate(h.date) || holidayDates.has(h.date)) return;
-      if (h.status !== 'present' && h.status !== 'absent') return;
+      const status = normalizeStatus(h.status);
+      if (status === 'none') return;
       const subId = String(h.subId || '');
       if (subId && offPairs.has(`${h.date}:${subId}`)) return;
-      const bucket = ensure(h.date);
-      if (subId && bucket.entries[subId]) return; // duplicate entry: keep the first
-      if (subId) bucket.entries[subId] = h.status;
-      if (h.status === 'present') bucket.present++;
-      else bucket.absent++;
+      addContribution(h.date, subId, status, {
+        units: h.units,
+        creditedUnits: h.creditedUnits,
+        countedUnits: h.countedUnits
+      });
     });
 
     Object.keys(calendar).forEach((date) => {
@@ -361,13 +570,10 @@
       const day = calendar[date];
       if (!day || !isValidISODate(date) || !day.entries) return;
       Object.keys(day.entries).forEach((subId) => {
-        const status = day.entries[subId];
-        if (status !== 'present' && status !== 'absent') return;
-        const bucket = ensure(date);
-        if (bucket.entries[subId]) return; // history already counted this class
-        bucket.entries[subId] = status;
-        if (status === 'present') bucket.present++;
-        else bucket.absent++;
+        const status = normalizeStatus(day.entries[subId]);
+        if (status === 'none') return;
+        const meta = (day.entryMeta && day.entryMeta[subId]) || {};
+        addContribution(date, subId, status, meta);
       });
     });
 
@@ -388,6 +594,8 @@
     return {
       present,
       absent,
+      credited: present,
+      counted: total,
       total,
       pctNum: total > 0 ? (present / total) * 100 : null
     };
@@ -453,7 +661,9 @@
     }
 
     buckets.forEach((b) => {
-      b.total = b.present + b.absent;
+      b.total = round2(b.present + b.absent);
+      b.credited = b.present;
+      b.counted = b.total;
       b.pctNum = b.total > 0 ? (b.present / b.total) * 100 : null;
     });
     return buckets;
@@ -518,8 +728,18 @@
     (Array.isArray(st.subjects) ? st.subjects : []).forEach((s) => {
       if (s && s.id) names[s.id] = s.name || 'Subject';
     });
+    const labelFor = (status) => {
+      const s = normalizeStatus(status);
+      if (s === 'present') return 'Present';
+      if (s === 'absent') return 'Absent';
+      if (s === 'medical') return 'Medical leave';
+      if (s === 'od') return 'On duty';
+      if (s === 'excused') return 'Excused';
+      if (s === 'cancelled') return 'Cancelled';
+      return 'Not marked';
+    };
     const rows = (Array.isArray(st.history) ? st.history : [])
-      .filter((h) => h && isValidISODate(h.date) && (h.status === 'present' || h.status === 'absent'))
+      .filter((h) => h && isValidISODate(h.date) && normalizeStatus(h.status) !== 'none')
       .slice()
       .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
       .slice(0, clampInt(limit, 1, 50, 6))
@@ -528,9 +748,9 @@
         subId: h.subId,
         subject: names[h.subId] || 'Deleted subject',
         date: h.date,
-        status: h.status,
+        status: normalizeStatus(h.status),
         timestamp: h.timestamp || 0,
-        label: h.status === 'present' ? 'Present' : 'Absent'
+        label: labelFor(h.status)
       }));
 
     if (rows.length) return rows;
@@ -550,7 +770,7 @@
             date,
             status: ledger[date].entries[subId],
             timestamp: parseISODate(date) ? parseISODate(date).getTime() : 0,
-            label: ledger[date].entries[subId] === 'present' ? 'Present' : 'Absent'
+            label: labelFor(ledger[date].entries[subId])
           });
         });
       });
@@ -638,9 +858,11 @@
         previousAbsentDate = '';
       }
       Object.keys(day.entries).forEach((subId) => {
+        const c = day.contributions && day.contributions[subId];
+        if (!c || c.counted <= 0) return;
         if (!perSubject[subId]) perSubject[subId] = { present: 0, absent: 0 };
-        if (day.entries[subId] === 'present') perSubject[subId].present++;
-        else perSubject[subId].absent++;
+        perSubject[subId].present = round2(perSubject[subId].present + c.credited);
+        perSubject[subId].absent = round2(perSubject[subId].absent + (c.counted - c.credited));
       });
     });
 
@@ -1192,6 +1414,7 @@
       throw new Error('Root data must be a valid JSON object.');
     }
 
+    const attendancePolicy = sanitizeAttendancePolicy(raw.attendancePolicy);
     const subjects = [];
     const seenIds = new Set();
     if (!Array.isArray(raw.subjects)) raw.subjects = [];
@@ -1210,8 +1433,9 @@
         ? String(s.category).toLowerCase()
         : 'theory';
 
-      const attended = clampInt(s.attended, 0, MAX_CLASSES, 0);
-      const total = clampInt(s.total, attended, MAX_CLASSES, attended);
+      const attended = round2(Math.min(MAX_CLASSES, Math.max(0, toNumber(s.attended, 0))));
+      let total = round2(Math.min(MAX_CLASSES, Math.max(0, toNumber(s.total, attended))));
+      if (total < attended) total = attended;
 
       subjects.push({
         id,
@@ -1219,7 +1443,11 @@
         category,
         attended,
         total,
-        target: clampTarget(s.target, 75)
+        target: clampTarget(s.target, 75),
+        // Per-subject default credit weight for new sessions.
+        unitWeight: s.unitWeight !== undefined
+          ? clampUnits(s.unitWeight, attendancePolicy.categoryUnits[category] || 1)
+          : clampUnits(attendancePolicy.categoryUnits[category] || 1, 1)
       });
     });
 
@@ -1230,14 +1458,29 @@
         const day = raw.calendar[dateKey];
         if (!day || typeof day !== 'object') return;
         const entries = {};
+        const entryMeta = {};
         if (day.entries && typeof day.entries === 'object' && !Array.isArray(day.entries)) {
-          Object.entries(day.entries).forEach(([subId, status]) => {
-            if (!VALID_STATUSES.includes(status) || status === 'none') return;
+          Object.entries(day.entries).forEach(([subId, rawStatus]) => {
+            const status = normalizeStatus(rawStatus);
+            if (status === 'none') return;
             const key = safeId(subId, '');
-            if (key) entries[key] = status;
+            if (!key) return;
+            entries[key] = status;
+            const rawMeta = day.entryMeta && typeof day.entryMeta === 'object' ? day.entryMeta[subId] : null;
+            const meta = rawMeta && typeof rawMeta === 'object' ? rawMeta : {};
+            const c = sessionContribution(
+              { status, units: meta.units, creditedUnits: meta.creditedUnits, countedUnits: meta.countedUnits },
+              subjects.find((sub) => sub.id === key),
+              attendancePolicy
+            );
+            entryMeta[key] = {
+              units: c.units,
+              creditedUnits: c.credited,
+              countedUnits: c.counted
+            };
           });
         }
-        calendar[dateKey] = { isHoliday: Boolean(day.isHoliday), entries };
+        calendar[dateKey] = { isHoliday: Boolean(day.isHoliday), entries, entryMeta };
       });
     }
 
@@ -1251,12 +1494,20 @@
         seenHistory.add(id);
         const subId = safeId(h.subId, '');
         const date = isValidISODate(h.date) ? h.date : todayISO();
-        const status = VALID_STATUSES.includes(h.status) ? h.status : 'present';
+        const status = normalizeStatus(h.status);
+        const c = sessionContribution(
+          { status, units: h.units, creditedUnits: h.creditedUnits, countedUnits: h.countedUnits },
+          subjects.find((sub) => sub.id === subId),
+          attendancePolicy
+        );
         history.push({
           id,
           subId,
           date,
           status,
+          units: c.units,
+          creditedUnits: c.credited,
+          countedUnits: c.counted,
           timestamp: toNumber(h.timestamp, Date.now()) || Date.now()
         });
       });
@@ -1288,7 +1539,11 @@
     }
 
     return {
+      schemaVersion: Math.max(20, clampInt(raw.schemaVersion, 0, 999, 20)),
+      attendancePolicy,
       isSetupCompleted: Boolean(raw.isSetupCompleted),
+      onboardingVersion: clampInt(raw.onboardingVersion, 0, 999, 0),
+      onboardingCompletedAt: cleanText(raw.onboardingCompletedAt, 40),
       studentName: cleanText(raw.studentName, 50),
       syncCode: typeof raw.syncCode === 'string' && SYNC_CODE_RE.test(raw.syncCode.trim()) ? raw.syncCode.trim().toUpperCase() : '',
       syncAuthKey: typeof raw.syncAuthKey === 'string' && AUTH_KEY_RE.test(raw.syncAuthKey.trim()) ? raw.syncAuthKey.trim() : '',
@@ -1305,13 +1560,15 @@
       notifications: sanitizeNotifications(raw.notifications, raw.notifPrefs),
       syncMeta: sanitizeSyncMeta(raw.syncMeta),
       simScenarios,
+      dataRevision: clampInt(raw.dataRevision, 0, 1000000000, 0),
       localUpdatedAt: toNumber(raw.localUpdatedAt, 0) || 0,
       globalTarget: clampTarget(raw.globalTarget, 75),
       activeTheme: THEME_IDS.includes(activeTheme) ? activeTheme : 'graphite',
       themeMode,
       privacyMode: Boolean(raw.privacyMode),
       activeCategory: typeof raw.activeCategory === 'string' ? raw.activeCategory : 'all',
-      activeTab: typeof raw.activeTab === 'string' ? raw.activeTab : 'subjects'
+      activeTab: typeof raw.activeTab === 'string' ? raw.activeTab : 'subjects',
+      scheduleMode: raw.scheduleMode === 'timetable' ? 'timetable' : 'calendar'
     };
   }
 
@@ -1325,7 +1582,7 @@
     const local = sanitizeState(localRaw || {});
     const incoming = sanitizeState(incomingRaw || {});
     const result = JSON.parse(JSON.stringify(local));
-    const added = { subjects: 0, history: 0, calendar: 0, timetable: 0, notifications: 0 };
+    const added = { subjects: 0, history: 0, calendar: 0, timetable: 0, notifications: 0, policy: 0 };
 
     incoming.subjects.forEach((inc) => {
       const existing = result.subjects.find((s) => s.id === inc.id);
@@ -1339,7 +1596,11 @@
         existing.total = inc.total;
         existing.name = inc.name || existing.name;
         existing.category = inc.category || existing.category;
+        // Incoming weights only travel with the counts they describe.
+        existing.unitWeight = inc.unitWeight;
       }
+      if (!existing.name) existing.name = inc.name;
+      if (!existing.unitWeight) existing.unitWeight = inc.unitWeight;
     });
 
     const historyIds = new Set(result.history.map((h) => h.id));
@@ -1360,9 +1621,13 @@
       }
       const target = result.calendar[date];
       target.isHoliday = target.isHoliday || incoming.calendar[date].isHoliday;
+      if (!target.entryMeta || typeof target.entryMeta !== 'object') target.entryMeta = {};
       Object.keys(incoming.calendar[date].entries).forEach((subId) => {
         if (!target.entries[subId]) {
           target.entries[subId] = incoming.calendar[date].entries[subId];
+          if (incoming.calendar[date].entryMeta && incoming.calendar[date].entryMeta[subId]) {
+            target.entryMeta[subId] = incoming.calendar[date].entryMeta[subId];
+          }
           added.calendar++;
         }
       });
@@ -1382,6 +1647,17 @@
       added.notifications++;
     });
     result.notifications = sanitizeNotifications(result.notifications, result.notifPrefs);
+
+    // Policy travels with a merge only when this device is still on defaults;
+    // an explicit local choice is never overwritten implicitly.
+    const defaultPolicy = sanitizeAttendancePolicy({});
+    if (JSON.stringify(local.attendancePolicy) === JSON.stringify(defaultPolicy) &&
+        JSON.stringify(incoming.attendancePolicy) !== JSON.stringify(defaultPolicy)) {
+      result.attendancePolicy = incoming.attendancePolicy;
+      added.policy = 1;
+    }
+    result.schemaVersion = Math.max(local.schemaVersion, incoming.schemaVersion);
+    result.dataRevision = Math.max(local.dataRevision, incoming.dataRevision) + 1;
 
     result.subjects.sort((a, b) => a.name.localeCompare(b.name));
     return { state: result, added };
@@ -1482,12 +1758,31 @@
   // ---------------------------------------------------------------
   // Sync conflict detection
   // ---------------------------------------------------------------
+  function canonical(value) {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]));
+    }
+    return value;
+  }
+
+  function cloudContentEquals(local, remote) {
+    const keys = ['studentName', 'accountEmail', 'subjects', 'calendar', 'history', 'globalTarget',
+      'schemaVersion', 'attendancePolicy', 'dataRevision', 'scheduleMode',
+      'onboardingVersion', 'onboardingCompletedAt', 'activeTheme', 'themeMode', 'privacyMode', 'timetable', 'notifPrefs', 'notifications', 'simScenarios'];
+    const a = local;
+    const b = remote;
+    return keys.every((key) => JSON.stringify(canonical(a[key])) === JSON.stringify(canonical(b[key])));
+  }
+
   function fingerprintState(raw) {
     const st = sanitizeState(raw || {});
     const parts = [
-      st.subjects.map((s) => `${s.id}:${s.name}:${s.attended}/${s.total}:${s.target}`).sort().join('|'),
-      st.history.map((h) => `${h.date}:${h.subId}:${h.status}`).sort().join('|'),
-      Object.keys(st.calendar).sort().map((d) => `${d}:${JSON.stringify(st.calendar[d])}`).join('|'),
+      st.subjects.map((s) => `${s.id}:${s.name}:${s.attended}/${s.total}:${s.target}:${s.unitWeight}`).sort().join('|'),
+      st.history.map((h) => `${h.date}:${h.subId}:${h.status}:${h.creditedUnits}/${h.countedUnits}`).sort().join('|'),
+      JSON.stringify(canonical(st.calendar)),
+      JSON.stringify(st.attendancePolicy),
+      st.timetable.map((entry) => JSON.stringify(canonical(entry))).sort().join('|'),
       JSON.stringify(st.notifPrefs),
       st.notifications.map((n) => `${n.key}:${n.read ? 1 : 0}`).sort().join('|'),
       String(st.globalTarget)
@@ -1537,6 +1832,18 @@
     clampInt,
     clampTarget,
     round1,
+    round2,
+    clampUnits,
+    sanitizeAttendancePolicy,
+    normalizeStatus,
+    statusOutcome,
+    contributionFor,
+    subjectUnitWeight,
+    unitsForDuration,
+    sessionContribution,
+    migrateAttendanceState,
+    CANONICAL_STATUSES,
+    DEFAULT_ATTENDANCE_POLICY,
     percentage,
     stats,
     project,
@@ -1587,6 +1894,7 @@
     mergeStates,
     subjectsToCSV,
     csvToSubjects,
+    cloudContentEquals,
     fingerprintState,
     decideSync
   };
