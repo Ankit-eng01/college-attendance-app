@@ -264,13 +264,13 @@
           label: 'Overall attendance',
           value: agg.hasData ? `${agg.percentage}%` : '—',
           tone: agg.hasData && agg.isShort ? 'danger' : agg.hasData ? 'success' : 'neutral',
-          subtitle: `${agg.attended} of ${agg.conducted} classes`
+          subtitle: `${C.round1(agg.attended)} of ${C.round1(agg.conducted)} units`
         },
         {
           label: 'Classes attended',
-          value: `${agg.attended}/${agg.conducted}`,
+          value: `${C.round1(agg.attended)}/${C.round1(agg.conducted)}`,
           tone: 'neutral',
-          subtitle: `${agg.missed} missed · target ${agg.target}%`
+          subtitle: `${C.round1(agg.missed)} missed · target ${agg.target}%`
         },
         {
           label: trend.direction === 'unknown'
@@ -730,8 +730,8 @@
     const flag = entry.cancelled ? '<span class="criteria-pill pill-short">Cancelled</span>'
       : entry.holiday ? '<span class="criteria-pill pill-neutral">Holiday</span>' : '';
     const recordable = isToday && entry.subjectId && !entry.cancelled && !entry.holiday;
-    const status = entry.status && entry.status !== 'none'
-      ? `<span class="criteria-pill ${entry.status === 'present' ? 'pill-safe' : entry.status === 'absent' ? 'pill-short' : 'pill-neutral'}">${esc(entry.status)}</span>`
+    const status = entry.status && C.normalizeStatus(entry.status) !== 'none'
+      ? `<span class="criteria-pill ${C.normalizeStatus(entry.status) === 'present' ? 'pill-safe' : C.normalizeStatus(entry.status) === 'absent' ? 'pill-short' : 'pill-neutral'}">${esc(C.normalizeStatus(entry.status))}</span>`
       : '';
     return `
       <div class="tt-row ${entry.isNow ? 'is-now' : ''}" style="--tt-color:${subjectColor(entry.subjectId)}">
@@ -929,21 +929,29 @@
 
   function markTimetableAttendance(id, status) {
     const state = liveState();
-    if (!state || !['present', 'absent', 'off'].includes(status)) return;
+    if (!state || !['present', 'absent', 'off', 'cancelled', 'medical', 'od', 'excused'].includes(status)) return;
     const entry = ensureTimetable().find((item) => item.id === id);
     if (!entry || !entry.subjectId || entry.cancelled || entry.holiday) return;
     if (typeof recordAttendanceEntry !== 'function') return;
     const dateIso = C.todayISO();
+    const policy = C.sanitizeAttendancePolicy(state.attendancePolicy);
+    const opts = {};
+    if (policy.durationWeighting && entry.start && entry.end) {
+      opts.durationWeighted = true;
+      opts.start = entry.start;
+      opts.end = entry.end;
+    }
     // recordAttendanceEntry deduplicates by date + subject id and adjusts
-    // subject totals itself, so repeated taps never create duplicate records.
-    if (recordAttendanceEntry(dateIso, entry.subjectId, status) === false) {
+    // weighted subject totals itself, so repeated taps never double-count.
+    if (recordAttendanceEntry(dateIso, entry.subjectId, status, opts) === false) {
       toast('Today is marked as a holiday. Remove holiday in Calendar to log attendance.', 'warning', 3200);
       return;
     }
+    const canonical = C.normalizeStatus(status);
     renderTimetable();
     renderDashboard();
     renderAnalytics();
-    toast(`${entry.subjectName}: marked ${status === 'off' ? 'off (not counted)' : status} for today.`, status === 'absent' ? 'error' : 'success');
+    toast(`${entry.subjectName}: marked ${canonical === 'cancelled' ? 'off (not counted)' : canonical} for today.`, canonical === 'absent' ? 'error' : 'success');
   }
 
   function viewTimetableHistory(id) {
@@ -1293,6 +1301,15 @@
     const notes = ensureNotifications();
     const unread = notes.filter((n) => !n.read).length;
     setText('notifUnreadCount', `${unread} unread`);
+    if (window.AttendifyApp && typeof window.AttendifyApp.updateNotificationBell === 'function') {
+      window.AttendifyApp.updateNotificationBell();
+    } else {
+      const badge = $('headerNotifBadge');
+      if (badge) {
+        badge.textContent = unread > 99 ? '99+' : String(unread);
+        badge.hidden = unread === 0;
+      }
+    }
     document.querySelectorAll('[data-action="notifFilter"]').forEach((btn) => {
       btn.classList.toggle('active', btn.getAttribute('data-filter') === notificationFilter);
     });
@@ -1374,7 +1391,9 @@
   let pendingImport = null;
   let lastRemoteCheckAt = 0;
   let forceRemoteCheck = false;
-  let forcePushOnce = false;
+  let pendingConflictRevision;
+  let pendingConflictAccount;
+  let approvedConflict;
   let syncingNow = false;
   let retryTimer = null;
   let offlineAdapter = null;
@@ -1415,6 +1434,7 @@
   }
 
   function queueOfflineOperation(raw) {
+    if (window.AttendifyApp && typeof window.AttendifyApp.isDemoMode === 'function' && window.AttendifyApp.isDemoMode()) return;
     const O = OFFLINE();
     if (!O) return;
     const result = O.enqueueOperation(offlineOps, raw);
@@ -1663,8 +1683,16 @@
       clearSyncPending();
       cancelRetry();
     } else if (result && !result.busy) {
-      noteFailure((result && result.error) || 'Sync failed');
-      scheduleRetry();
+      const message = (result && result.error) || 'Sync failed';
+      noteFailure(message);
+      if (result.updateRequired || result.retryable === false) {
+        // An incompatible/old-schema client must not retry forever. Queued
+        // work stays pending and local attendance is never cleared.
+        cancelRetry();
+        toast(message + ' Update Attendify; unsynchronized local attendance has been preserved.', 'warning', 8000);
+      } else {
+        scheduleRetry();
+      }
     }
     renderSyncStatus();
     return result;
@@ -1678,115 +1706,73 @@
     if (typeof window.syncToCloudStorage !== 'function' || window.syncToCloudStorage.__attendifyOfflineGuard) return;
     const original = window.syncToCloudStorage;
 
-    const guarded = function () {
+    const guarded = async function () {
+      if (window.AttendifyApp?.isDemoMode?.()) return { ok: false, demo: true, error: 'Demo mode never touches cloud storage.' };
       const state = liveState();
-      if (!state) return original.apply(this, arguments);
-
+      if (!state || !state.syncCode || !state.syncAuthKey) return { ok: false, error: 'Pairing credentials required' };
       if (!isOnline()) {
         markSyncPending('Offline');
-        return Promise.resolve({ ok: false, queued: true, error: 'offline' });
-      }
-      if (!state.syncCode || !state.syncAuthKey || !state.isSetupCompleted || !state.subjects.length) {
-        return pushWithOutbox(original, this, arguments);
+        return { ok: false, queued: true, error: 'offline' };
       }
 
-      const shouldProbe = forceRemoteCheck || (Date.now() - lastRemoteCheckAt > 60000);
-      forceRemoteCheck = false;
-      if (!shouldProbe) return pushWithOutbox(original, this, arguments);
-
-      lastRemoteCheckAt = Date.now();
-      const self = this;
-      const args = arguments;
-      const approved = forcePushOnce;
-      forcePushOnce = false;
-
-      return (async () => {
-        let remoteData = null;
-        let hasRemote = false;
-        let remoteUpdated = 0;
-        let pullError = '';
-        try {
-          const response = await syncApiRequest('/pull', {
-            sync_code: state.syncCode,
-            auth_token: state.syncAuthKey
-          });
-          if (response.ok) {
-            const json = await response.json().catch(() => ({}));
-            const data = json && json.data;
-            if (data && typeof data === 'object') {
-              remoteData = data;
-              hasRemote = true;
-            }
-            remoteUpdated = (data && Date.parse(data.lastUpdated)) ||
-              Date.parse((json && (json.updated_at || json.lastUpdated)) || '') || 0;
-          } else if (response.status !== 404) {
-            pullError = `Cloud check failed (${response.status})`;
-          }
-        } catch (err) {
-          pullError = (err && err.message) || 'Cloud check unavailable';
+      const code = state.syncCode;
+      const token = state.syncAuthKey;
+      const stillCurrent = () => liveState() === state && state.syncCode === code && state.syncAuthKey === token;
+      const approved = approvedConflict?.code === code && approvedConflict?.token === token ? approvedConflict : undefined;
+      approvedConflict = undefined;
+      const readCloud = async () => {
+        const response = await syncApiRequest('/pull', { sync_code: code, auth_token: token });
+        if (response.status === 404) {
+          const missing = await response.json();
+          if (missing.revision === null) return { data: null, revision: null };
+          throw new Error('Cloud sync needs a server update.');
         }
-
-        if (pullError) {
-          // A failed pull means we cannot prove the remote copy is safe to
-          // overwrite. Keep the work queued instead of pushing blindly.
-          noteFailure(pullError);
-          scheduleRetry();
-          return { ok: false, error: pullError };
+        if (!response.ok) throw new Error('Cloud check failed (' + response.status + ')');
+        const snapshot = await response.json();
+        if (!snapshot.data || typeof snapshot.revision !== 'string' || !/^[a-f0-9]{64}$/.test(snapshot.revision)) {
+          throw new Error('Cloud sync needs a server update.');
         }
+        return snapshot;
+      };
+      const showConflict = (snapshot) => {
+        openSyncConflict(snapshot.data, snapshot.data ? 'cloud revision changed' : 'cloud backup was removed', snapshot.revision);
+        noteFailure('Conflict - awaiting your choice');
+        return { ok: false, conflict: true };
+      };
 
-        let conflict = false;
-        let reason = '';
-        if (!approved) {
-          try {
-            const decision = C.decideSync(state, { hasRemote, data: remoteData, updatedAt: remoteUpdated });
-            if (decision && decision.action === 'conflict') {
-              conflict = true;
-              reason = decision.reason;
-            }
-          } catch (err) {
-            conflict = true;
-            reason = 'remote-unreadable';
-          }
+      try {
+        const remote = await readCloud();
+        if (!stillCurrent()) return { ok: false, busy: true };
+        const known = cloudRevisionFor(code);
+        const matchesLocal = known === undefined && remote.data && C.cloudContentEquals(state, remote.data);
+        const safe = approved ? approved.revision === remote.revision
+          : remote.revision === known || matchesLocal || (remote.revision === null && known === undefined);
+        if (!safe) return showConflict(remote);
 
-          const O = OFFLINE();
-          if (O) {
-            let remoteFp = '';
-            try { remoteFp = hasRemote ? C.fingerprintState(remoteData) : ''; } catch (err) { /* keep empty */ }
-            const flush = O.decideFlush({
-              localFingerprint: stateFingerprint(),
-              remoteFingerprint: remoteFp,
-              lastPushedFingerprint,
-              hasRemote,
-              pendingCount: O.pendingOperations(offlineOps).length
-            });
-            if (flush.action === 'conflict') {
-              conflict = true;
-              reason = flush.reason;
-            } else if (flush.reason === 'our-last-push') {
-              // Fingerprints prove the cloud copy is our own previous upload;
-              // a timestamp heuristic alone must not manufacture a conflict.
-              conflict = false;
-              reason = '';
-            }
-          }
+        const result = await pushWithOutbox(original, this, [remote.revision]);
+        if (result?.conflict && stillCurrent()) {
+          const latest = await readCloud();
+          if (stillCurrent()) return showConflict(latest);
         }
-
-        if (conflict) {
-          openSyncConflict(remoteData, reason);
-          noteFailure('Conflict — awaiting your choice');
-          return { ok: false, conflict: true };
-        }
-        return pushWithOutbox(original, self, args);
-      })();
+        return result;
+      } catch (error) {
+        if (!stillCurrent()) return { ok: false, busy: true };
+        const message = error?.message || 'Cloud check unavailable';
+        noteFailure(message);
+        scheduleRetry();
+        return { ok: false, error: message };
+      }
     };
     guarded.__attendifyOfflineGuard = true;
     window.syncToCloudStorage = guarded;
   }
 
-  function openSyncConflict(remoteData, reason) {
+  function openSyncConflict(remoteData, reason, revision) {
     const state = liveState();
     if (!state) return;
     pendingConflict = remoteData;
+    pendingConflictRevision = revision;
+    pendingConflictAccount = { code: state.syncCode, token: state.syncAuthKey };
     storeConflictRecord(remoteData, reason);
     const summary = $('syncConflictSummary');
     if (summary) {
@@ -1813,11 +1799,16 @@
     const state = liveState();
     if (!state) return;
     const remote = pendingConflict;
+    const revision = pendingConflictRevision;
+    const account = pendingConflictAccount;
+    pendingConflictAccount = undefined;
+    pendingConflictRevision = undefined;
     let remoteFp = '';
     try { remoteFp = remote ? C.fingerprintState(remote) : ''; } catch (err) { /* keep empty */ }
     pendingConflict = null;
     const modal = $('syncConflictModal');
     if (modal) modal.classList.remove('open');
+    if (account?.code !== state.syncCode || account?.token !== state.syncAuthKey) return;
     resolveConflictRecord(mode);
 
     if (mode === 'local') {
@@ -1826,8 +1817,8 @@
       lastPushedFingerprint = remoteFp;
       persistOfflineMeta();
       recordResolution('local', stateFingerprint());
-      forcePushOnce = true;
-      forceRemoteCheck = true;
+      approvedConflict = { code: state.syncCode, token: state.syncAuthKey, revision };
+
       const doPush = window.syncToCloudStorage;
       if (typeof doPush === 'function') Promise.resolve(doPush()).catch(() => {});
       toast('Keeping this device. Uploading it as the cloud backup.', 'success');
@@ -1838,7 +1829,7 @@
 
     if (mode === 'merge') {
       try {
-        const merged = C.mergeStates(state, remote);
+        const merged = C.mergeStates(remote, state);
         const creds = { syncCode: state.syncCode, syncAuthKey: state.syncAuthKey, accountEmail: state.accountEmail, authChoice: state.authChoice };
         appState = merged.state;
         appState.syncCode = creds.syncCode;
@@ -1849,11 +1840,12 @@
         // The cloud copy is the merge base; the merged state is ours to upload.
         lastPushedFingerprint = remoteFp;
         persistOfflineMeta();
+        approvedConflict = { code: appState.syncCode, token: appState.syncAuthKey, revision };
         recordResolution('merge', C.fingerprintState(appState));
         persist(false);
         if (typeof renderApp === 'function') renderApp();
         renderAll();
-        forceRemoteCheck = true;
+
         const sync = window.syncToCloudStorage;
         if (typeof sync === 'function') Promise.resolve(sync()).catch(() => {});
         toast(`Merged both copies: +${merged.added.subjects} subjects, +${merged.added.history} log entries.`, 'success', 6000);
@@ -1885,6 +1877,7 @@
       appState.syncAuthKey = state.syncAuthKey;
       appState.lastSyncedAt = Date.now();
       appState.isSetupCompleted = true;
+      rememberCloudRevision(appState.syncCode, revision);
       lastPushedFingerprint = C.fingerprintState(appState);
       persistOfflineMeta();
       recordResolution('remote', lastPushedFingerprint);

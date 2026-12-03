@@ -4,6 +4,11 @@
     // -------------------------------------------------------------
 
     const STORAGE_KEY = 'attendify_state_v6';
+    const P20 = () => (window.AttendifyPhase20Core || null);
+    const isDemoMode = () => {
+      const core = P20();
+      return Boolean(core && typeof core.isDemoActive === 'function' && core.isDemoActive());
+    };
     const THEME_IDS = ['graphite', 'sapphire', 'obsidian'];
     const LEGACY_THEME_IDS = { 'navy-purple': 'graphite', 'violet': 'sapphire', 'amoled': 'obsidian' };
 
@@ -98,7 +103,18 @@
     }
 
     function getDefaultState() {
+      const C = window.AttendifyCalc;
       return {
+        schemaVersion: 20,
+        attendancePolicy: C && C.sanitizeAttendancePolicy ? C.sanitizeAttendancePolicy({}) : {
+          version: 1, medical: 'excluded', od: 'excluded', excused: 'excluded',
+          cancelled: 'excluded', durationWeighting: false,
+          categoryUnits: { theory: 1, lab: 1, tutorial: 1, other: 1, elective: 1 }
+        },
+        onboardingVersion: 0,
+        onboardingCompletedAt: '',
+        dataRevision: 0,
+        scheduleMode: 'calendar',
         isSetupCompleted: false,
         studentName: '',
         syncCode: generateSyncCode(),
@@ -143,6 +159,11 @@
     }
 
     function loadState() {
+      const core = P20();
+      if (core && typeof core.isDemoActive === 'function' && core.isDemoActive()) {
+        const demo = core.getActiveDemoState();
+        if (demo) return validateAndSanitizeState(demo);
+      }
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return getDefaultState();
@@ -150,6 +171,10 @@
         const st = validateAndSanitizeState(parsed);
         if (!st.syncCode) st.syncCode = generateSyncCode();
         if (!st.syncAuthKey) st.syncAuthKey = generateAuthToken();
+        // Restore only the baseline saved with this device snapshot.
+        if (parsed.cloudBaseline?.code === st.syncCode && validCloudRevision(parsed.cloudBaseline.revision)) {
+          st.cloudBaseline = { code: st.syncCode, revision: parsed.cloudBaseline.revision };
+        }
         return st;
       } catch (e) {
         console.warn('Could not parse saved state, fallback to default:', e);
@@ -160,9 +185,16 @@
     function saveState() {
       try {
         appState.localUpdatedAt = Date.now();
+        appState.dataRevision = (Number(appState.dataRevision) || 0) + 1;
+        if (isDemoMode()) {
+          const core = P20();
+          if (core && typeof core.saveDemoState === 'function') core.saveDemoState(appState);
+          renderApp();
+          return;
+        }
         localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
         renderApp();
-        if (appState.isSetupCompleted && appState.subjects && appState.subjects.length > 0) {
+        if (appState.cloudSyncEnabled && appState.isSetupCompleted && appState.subjects && appState.subjects.length > 0) {
           queueCloudSync();
         }
       } catch (err) {
@@ -173,6 +205,12 @@
     function saveStateOnly() {
       try {
         appState.localUpdatedAt = Date.now();
+        if (isDemoMode()) {
+          const core = P20();
+          if (core && typeof core.saveDemoState === 'function') core.saveDemoState(appState);
+          renderApp();
+          return;
+        }
         localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
         renderApp();
       } catch (err) {
@@ -631,6 +669,27 @@
       if (window.AttendifyFeatures && typeof window.AttendifyFeatures.render === 'function') {
         window.AttendifyFeatures.render();
       }
+      updateNotificationBell();
+      if (window.AttendifyPhase20 && typeof window.AttendifyPhase20.render === 'function') {
+        window.AttendifyPhase20.render();
+      }
+    }
+
+    function updateNotificationBell() {
+      const notes = Array.isArray(appState.notifications) ? appState.notifications : [];
+      const unread = notes.filter((note) => note && !note.read).length;
+      const bell = document.getElementById('headerNotifBell');
+      const badge = document.getElementById('headerNotifBadge');
+      if (badge) {
+        badge.textContent = unread > 99 ? '99+' : String(unread);
+        badge.hidden = unread === 0;
+      }
+      if (bell) {
+        bell.classList.toggle('has-unread', unread > 0);
+        bell.setAttribute('aria-label', unread > 0
+          ? `Notifications, ${unread} unread`
+          : 'Notifications');
+      }
     }
 
     function updateCloudStatusUI() {
@@ -638,7 +697,10 @@
       if (!badgeEl) return;
 
       const online = typeof navigator === 'undefined' || navigator.onLine !== false;
-      if (lastSyncState === 'syncing') {
+      if (isDemoMode()) {
+        badgeEl.className = 'criteria-pill pill-neutral';
+        badgeEl.textContent = 'Demo · not synced';
+      } else if (lastSyncState === 'syncing') {
         badgeEl.className = 'criteria-pill pill-neutral';
         badgeEl.textContent = 'Syncing...';
       } else if (!online || lastSyncState === 'offline') {
@@ -977,11 +1039,81 @@
       }
       const sub = appState.subjects.find(s => s.id === subId);
       const label = sub ? sub.name : 'Subject';
-      const verb = status === 'present' ? 'present' : status === 'absent' ? 'absent' : 'off';
-      showToast(`${label}: marked ${verb} for today.`, status === 'present' ? 'success' : status === 'absent' ? 'error' : 'info', 2400);
+      const canonical = (window.AttendifyCalc && window.AttendifyCalc.normalizeStatus)
+        ? window.AttendifyCalc.normalizeStatus(status) : status;
+      const verb = canonical === 'present' ? 'present'
+        : canonical === 'absent' ? 'absent'
+          : canonical === 'cancelled' ? 'off (not counted)'
+            : canonical === 'medical' ? 'medical leave'
+              : canonical === 'od' ? 'on duty'
+                : canonical === 'excused' ? 'excused'
+                  : canonical;
+      showToast(`${label}: marked ${verb} for today.`, canonical === 'present' ? 'success' : canonical === 'absent' ? 'error' : 'info', 2400);
     }
 
-    function recordAttendanceEntry(dateStr, subId, status) {
+    let lastAttendanceUndo = null;
+    let undoBarTimer = null;
+
+    function attendancePolicy() {
+      const C = window.AttendifyCalc;
+      return C && C.sanitizeAttendancePolicy
+        ? C.sanitizeAttendancePolicy(appState.attendancePolicy)
+        : { medical: 'excluded', od: 'excluded', excused: 'excluded', cancelled: 'excluded', durationWeighting: false, categoryUnits: { theory: 1, lab: 1, tutorial: 1, other: 1, elective: 1 } };
+    }
+
+    function showUndoBar(message) {
+      const bar = document.getElementById('attendanceUndoBar');
+      if (!bar) return;
+      const copy = document.getElementById('attendanceUndoText');
+      if (copy) copy.textContent = message || 'Attendance updated.';
+      bar.hidden = false;
+      bar.classList.add('is-visible');
+      if (undoBarTimer) clearTimeout(undoBarTimer);
+      undoBarTimer = setTimeout(hideUndoBar, 9000);
+    }
+
+    function hideUndoBar() {
+      const bar = document.getElementById('attendanceUndoBar');
+      if (bar) {
+        bar.classList.remove('is-visible');
+        bar.hidden = true;
+      }
+      if (undoBarTimer) {
+        clearTimeout(undoBarTimer);
+        undoBarTimer = null;
+      }
+    }
+
+    function undoLastAttendance() {
+      if (!lastAttendanceUndo) return;
+      const C = window.AttendifyCalc;
+      const snap = lastAttendanceUndo;
+      lastAttendanceUndo = null;
+      const sub = appState.subjects.find(s => s.id === snap.subId);
+      if (sub && snap.subjectBefore) {
+        sub.attended = snap.subjectBefore.attended;
+        sub.total = snap.subjectBefore.total;
+      }
+      if (snap.dayBefore === null) delete appState.calendar[snap.dateStr];
+      else appState.calendar[snap.dateStr] = snap.dayBefore;
+      appState.history = (appState.history || []).filter(h => !(h.date === snap.dateStr && h.subId === snap.subId));
+      (snap.historyBefore || []).forEach(item => appState.history.push(item));
+      if (C && C.sanitizeNotifications) {
+        // Keep history ordering stable without inventing records.
+        appState.history.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+      }
+      hideUndoBar();
+      saveState();
+      if (appState.activeTab === 'calendar') {
+        renderCalendar();
+        renderCalendarDateDetail(snap.dateStr);
+      }
+      showToast('Last attendance change undone.', 'success', 2400);
+    }
+
+    function recordAttendanceEntry(dateStr, subId, status, opts) {
+      const C = window.AttendifyCalc;
+      const canonical = C && C.normalizeStatus ? C.normalizeStatus(status) : (status === 'off' ? 'cancelled' : status);
       if (appState.calendar[dateStr] && appState.calendar[dateStr].isHoliday) {
         if (appState.activeTab === 'calendar') {
           renderCalendarDateDetail(dateStr);
@@ -989,48 +1121,98 @@
         return false;
       }
       if (!appState.calendar[dateStr]) {
-        appState.calendar[dateStr] = { isHoliday: false, entries: {} };
+        appState.calendar[dateStr] = { isHoliday: false, entries: {}, entryMeta: {} };
       }
-
-      const prevStatus = appState.calendar[dateStr].entries[subId];
-      appState.calendar[dateStr].entries[subId] = status;
+      const day = appState.calendar[dateStr];
+      if (!day.entries || typeof day.entries !== 'object') day.entries = {};
+      if (!day.entryMeta || typeof day.entryMeta !== 'object') day.entryMeta = {};
 
       const sub = appState.subjects.find(s => s.id === subId);
+      const policy = attendancePolicy();
+      const prevStatus = C && C.normalizeStatus ? C.normalizeStatus(day.entries[subId]) : day.entries[subId];
+      const prevMeta = day.entryMeta[subId] || null;
+
+      // Snapshot exactly what this one session touched, so Undo is atomic.
+      lastAttendanceUndo = {
+        dateStr,
+        subId,
+        subjectBefore: sub ? { attended: Number(sub.attended) || 0, total: Number(sub.total) || 0 } : null,
+        dayBefore: JSON.parse(JSON.stringify(day)),
+        historyBefore: (appState.history || [])
+          .filter(h => h.date === dateStr && h.subId === subId)
+          .map(h => JSON.parse(JSON.stringify(h)))
+      };
+
       if (sub) {
-        if (prevStatus === 'present') {
-          sub.attended = Math.max(0, (Number(sub.attended) || 0) - 1);
-          sub.total = Math.max(0, (Number(sub.total) || 0) - 1);
-        } else if (prevStatus === 'absent') {
-          sub.total = Math.max(0, (Number(sub.total) || 0) - 1);
+        if (prevStatus && prevStatus !== 'none') {
+          const prev = C && C.sessionContribution
+            ? C.sessionContribution({ status: prevStatus, units: prevMeta && prevMeta.units, creditedUnits: prevMeta && prevMeta.creditedUnits, countedUnits: prevMeta && prevMeta.countedUnits }, sub, policy)
+            : { credited: prevStatus === 'present' ? 1 : 0, counted: prevStatus === 'present' || prevStatus === 'absent' ? 1 : 0 };
+          sub.attended = Math.max(0, (Number(sub.attended) || 0) - prev.credited);
+          sub.total = Math.max(Number(sub.attended) || 0, (Number(sub.total) || 0) - prev.counted);
         }
 
-        if (status === 'present') {
-          sub.attended = (Number(sub.attended) || 0) + 1;
-          sub.total = (Number(sub.total) || 0) + 1;
-        } else if (status === 'absent') {
-          sub.total = (Number(sub.total) || 0) + 1;
+        if (canonical !== 'none') {
+          const units = opts && opts.units !== undefined
+            ? opts.units
+            : (prevMeta && prevMeta.units !== undefined ? prevMeta.units : (C && C.subjectUnitWeight ? C.subjectUnitWeight(sub, policy) : 1));
+          const contribution = C && C.sessionContribution
+            ? C.sessionContribution({
+                status: canonical,
+                units,
+                durationWeighted: Boolean(opts && opts.durationWeighted),
+                start: opts && opts.start,
+                end: opts && opts.end
+              }, sub, policy)
+            : { units: 1, credited: canonical === 'present' ? 1 : 0, counted: canonical === 'present' || canonical === 'absent' ? 1 : 0 };
+          sub.attended = (Number(sub.attended) || 0) + contribution.credited;
+          sub.total = (Number(sub.total) || 0) + contribution.counted;
+          day.entries[subId] = canonical;
+          day.entryMeta[subId] = {
+            units: contribution.units,
+            creditedUnits: contribution.credited,
+            countedUnits: contribution.counted
+          };
+        } else {
+          delete day.entries[subId];
+          delete day.entryMeta[subId];
+        }
+        if (C && C.round2) {
+          sub.attended = C.round2(sub.attended);
+          sub.total = C.round2(sub.total);
         }
       }
 
       const existingIdx = appState.history.findIndex(h => h.date === dateStr && h.subId === subId);
       if (existingIdx !== -1) {
-        if (status === 'none') {
+        if (canonical === 'none') {
           appState.history.splice(existingIdx, 1);
         } else {
-          appState.history[existingIdx].status = status;
+          const meta = day.entryMeta[subId] || {};
+          appState.history[existingIdx].status = canonical;
+          appState.history[existingIdx].units = meta.units;
+          appState.history[existingIdx].creditedUnits = meta.creditedUnits;
+          appState.history[existingIdx].countedUnits = meta.countedUnits;
           appState.history[existingIdx].timestamp = Date.now();
         }
-      } else if (status !== 'none') {
+      } else if (canonical !== 'none') {
+        const meta = day.entryMeta[subId] || {};
         appState.history.unshift({
           id: 'hist_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
           subId,
           date: dateStr,
-          status,
+          status: canonical,
+          units: meta.units,
+          creditedUnits: meta.creditedUnits,
+          countedUnits: meta.countedUnits,
           timestamp: Date.now()
         });
       }
 
       saveState();
+      if (sub) {
+        showUndoBar(`${sub.name}: ${canonical === 'none' ? 'entry cleared' : 'moved to ' + canonical}`);
+      }
 
       if (appState.activeTab === 'calendar') {
         renderCalendar();
@@ -1084,9 +1266,12 @@
         let presentCount = 0;
         let absentCount = 0;
         const entries = dayData.entries || {};
+        const calPolicy = attendancePolicy();
         Object.values(entries).forEach(st => {
-          if (st === 'present') presentCount++;
-          if (st === 'absent') absentCount++;
+          const C = window.AttendifyCalc;
+          const outcome = C && C.statusOutcome ? C.statusOutcome(calPolicy, st) : st;
+          if (outcome === 'present') presentCount++;
+          if (outcome === 'absent') absentCount++;
         });
 
         let dotClass = '';
@@ -1155,6 +1340,18 @@
       renderCalendar();
     }
 
+    function attendanceStatusLabel(status) {
+      const C = window.AttendifyCalc;
+      const canonical = C && C.normalizeStatus ? C.normalizeStatus(status) : status;
+      if (canonical === 'present') return '✓ Present';
+      if (canonical === 'absent') return '✕ Absent';
+      if (canonical === 'medical') return '✚ Medical leave';
+      if (canonical === 'od') return '◆ On duty (OD)';
+      if (canonical === 'excused') return '✓ Excused';
+      if (canonical === 'cancelled') return '— Cancelled / Off';
+      return 'Not marked';
+    }
+
     function renderCalendarDateDetail(dateStr) {
       const titleEl = document.getElementById('calSelectedDateText');
       const holidayBanner = document.getElementById('calSelectedDateHolidayBanner');
@@ -1199,8 +1396,8 @@
               </div>
               <span class="day-sub-status-row">
                 Status on this day:
-                <span class="day-status-pill status-pill-${currentStatus}">
-                  ${currentStatus === 'present' ? '✓ Present' : (currentStatus === 'absent' ? '✕ Absent' : (currentStatus === 'off' ? '— Off' : 'Not marked'))}
+                <span class="day-status-pill status-pill-${escapeHtml(currentStatus)}">
+                  ${escapeHtml(attendanceStatusLabel(currentStatus))}
                 </span>
               </span>
             </div>
@@ -1208,7 +1405,10 @@
             <div class="day-sub-actions">
               <button type="button" class="act-btn ${currentStatus === 'present' ? 'act-present' : ''}" data-action="recordAttendanceEntry" data-date="${safeDateStr}" data-subid="${safeSubId}" data-status="present" aria-label="Mark ${safeSubName} present" title="${isHoliday ? 'Attendance marking disabled on holidays' : 'Present'}" ${disabledAttr}>✓</button>
               <button type="button" class="act-btn ${currentStatus === 'absent' ? 'act-absent' : ''}" data-action="recordAttendanceEntry" data-date="${safeDateStr}" data-subid="${safeSubId}" data-status="absent" aria-label="Mark ${safeSubName} absent" title="${isHoliday ? 'Attendance marking disabled on holidays' : 'Absent'}" ${disabledAttr}>✕</button>
-              <button type="button" class="act-btn ${currentStatus === 'off' ? 'act-off' : ''}" data-action="recordAttendanceEntry" data-date="${safeDateStr}" data-subid="${safeSubId}" data-status="off" aria-label="Mark ${safeSubName} off" title="${isHoliday ? 'Attendance marking disabled on holidays' : 'Off / Cancelled'}" ${disabledAttr}>—</button>
+              <button type="button" class="act-btn ${currentStatus === 'cancelled' ? 'act-off' : ''}" data-action="recordAttendanceEntry" data-date="${safeDateStr}" data-subid="${safeSubId}" data-status="cancelled" aria-label="Mark ${safeSubName} cancelled" title="${isHoliday ? 'Attendance marking disabled on holidays' : 'Cancelled / Off (not counted)'}" ${disabledAttr}>—</button>
+              <button type="button" class="act-btn ${currentStatus === 'medical' ? 'act-medical' : ''}" data-action="recordAttendanceEntry" data-date="${safeDateStr}" data-subid="${safeSubId}" data-status="medical" aria-label="Mark ${safeSubName} medical leave" title="${isHoliday ? 'Attendance marking disabled on holidays' : 'Medical leave'}" ${disabledAttr}>✚</button>
+              <button type="button" class="act-btn ${currentStatus === 'od' ? 'act-od' : ''}" data-action="recordAttendanceEntry" data-date="${safeDateStr}" data-subid="${safeSubId}" data-status="od" aria-label="Mark ${safeSubName} on duty" title="${isHoliday ? 'Attendance marking disabled on holidays' : 'On duty (OD)'}" ${disabledAttr}>◆</button>
+              <button type="button" class="act-btn ${currentStatus === 'excused' ? 'act-excused' : ''}" data-action="recordAttendanceEntry" data-date="${safeDateStr}" data-subid="${safeSubId}" data-status="excused" aria-label="Mark ${safeSubName} excused" title="${isHoliday ? 'Attendance marking disabled on holidays' : 'Excused'}" ${disabledAttr}>E</button>
               <button type="button" class="act-btn" data-action="clearAttendanceEntry" data-date="${safeDateStr}" data-subid="${safeSubId}" aria-label="Clear the ${safeSubName} entry for this day" title="${isHoliday ? 'Attendance marking disabled on holidays' : 'Reset entry'}" ${disabledAttr}>⟲</button>
             </div>
           </div>
@@ -1287,8 +1487,11 @@
 
       let html = '';
       subHistory.forEach(item => {
-        const isPres = item.status === 'present';
-        const isAbs = item.status === 'absent';
+        const canonical = (window.AttendifyCalc && window.AttendifyCalc.normalizeStatus)
+          ? window.AttendifyCalc.normalizeStatus(item.status) : item.status;
+        const isPres = canonical === 'present';
+        const isAbs = canonical === 'absent';
+        const isNeutral = !isPres && !isAbs;
         const colorVar = isPres ? 'var(--success)' : (isAbs ? 'var(--danger)' : 'var(--text-muted)');
         const safeHistId = escapeHtml(item.id);
         const safeDate = escapeHtml(item.date);
@@ -1298,7 +1501,7 @@
             <div class="history-item-left">
               <span class="history-date">${safeDate}</span>
               <span class="history-type" style="color:${colorVar}">
-                ${isPres ? '✓ Marked Present' : (isAbs ? '✕ Marked Absent' : '— Class Cancelled / Off')}
+                ${escapeHtml(attendanceStatusLabel(canonical))}
               </span>
             </div>
 
@@ -1417,6 +1620,7 @@
         const defaultCat = existing ? (existing.category || 'theory') : (i >= 4 ? 'lab' : 'theory');
         const defaultAttended = existing ? existing.attended : 0;
         const defaultTotal = existing ? existing.total : 0;
+        const defaultUnits = existing ? (existing.unitWeight || 1) : 1;
         const placeholderName = sampleNames[i % sampleNames.length];
 
         html += `
@@ -1443,6 +1647,10 @@
                 <label style="font-size:10px; color:var(--text-dim); display:block; margin-bottom:2px;">Total held so far</label>
                 <input type="number" id="wizTot_${i}" class="form-inp" style="width:100%; padding:6px 8px; font-size:13px;" value="${defaultTotal}" min="0" max="2000">
               </div>
+              <div>
+                <label style="font-size:10px; color:var(--text-dim); display:block; margin-bottom:2px;">Credit units / class</label>
+                <input type="number" id="wizUnits_${i}" class="form-inp" style="width:100%; padding:6px 8px; font-size:13px;" value="${defaultUnits}" min="0.5" max="24" step="0.5">
+              </div>
             </div>
           </div>
         `;
@@ -1461,12 +1669,16 @@
     }
 
     function finishSetup() {
+      const C = window.AttendifyCalc;
       const newSubjects = [];
+      const previous = Array.isArray(appState.subjects) ? appState.subjects.slice() : [];
       for (let i = 0; i < wizardSubjectCount; i++) {
         const nameInput = document.getElementById(`wizName_${i}`);
         const catSelect = document.getElementById(`wizCat_${i}`);
         const attInput = document.getElementById(`wizAtt_${i}`);
         const totInput = document.getElementById(`wizTot_${i}`);
+        const unitsInput = document.getElementById(`wizUnits_${i}`);
+        const existing = previous[i];
 
         let rawName = nameInput ? nameInput.value : '';
         let name = sanitizeText(rawName);
@@ -1476,19 +1688,38 @@
         const category = catSelect ? catSelect.value : 'theory';
         const attended = Math.max(0, Math.min(2000, parseInt(attInput.value) || 0));
         const total = Math.max(attended, Math.min(2000, parseInt(totInput.value) || 0));
+        const units = C && C.clampUnits
+          ? C.clampUnits(unitsInput && unitsInput.value, 1)
+          : Math.max(0.5, Math.min(24, Number(unitsInput && unitsInput.value) || 1));
 
         newSubjects.push({
-          id: 'sub_' + (Date.now() + i),
+          // Existing subject ids are preserved so history, calendar records,
+          // timetable links and sync revisions stay attached to the same course.
+          id: existing && existing.id ? existing.id : 'sub_' + (Date.now() + i),
           name,
           category,
           attended,
           total,
-          target: appState.globalTarget
+          target: existing && existing.target ? existing.target : (appState.globalTarget || 75),
+          unitWeight: units
         });
       }
 
+      // If the student reduced the subject count, never silently delete a
+      // course that still owns real attendance records.
+      const hasRecords = (subId) => (appState.history || []).some(h => h.subId === subId) ||
+        Object.keys(appState.calendar || {}).some(date => {
+          const day = appState.calendar[date];
+          return day && day.entries && day.entries[subId] !== undefined;
+        });
+      previous.slice(wizardSubjectCount).forEach((sub) => {
+        if (sub && sub.id && hasRecords(sub.id)) newSubjects.push(sub);
+      });
+
       appState.subjects = newSubjects;
       appState.isSetupCompleted = true;
+      appState.onboardingVersion = Math.max(Number(appState.onboardingVersion) || 0, 1);
+      appState.onboardingCompletedAt = appState.onboardingCompletedAt || new Date().toISOString();
       closeSetupModal();
       saveState();
 
@@ -1503,6 +1734,8 @@ Created ${newSubjects.length} customized subjects for you.`);
       document.getElementById('singleCategory').value = 'theory';
       document.getElementById('singleAttended').value = '0';
       document.getElementById('singleTotal').value = '0';
+      const units = document.getElementById('singleUnits');
+      if (units) units.value = '1';
       document.getElementById('singleDeleteBtn').style.display = 'none';
       document.getElementById('singleModal').classList.add('open');
       setTimeout(() => document.getElementById('singleName').focus(), 150);
@@ -1519,6 +1752,8 @@ Created ${newSubjects.length} customized subjects for you.`);
       document.getElementById('singleCategory').value = sub.category || 'theory';
       document.getElementById('singleAttended').value = sub.attended;
       document.getElementById('singleTotal').value = sub.total;
+      const units = document.getElementById('singleUnits');
+      if (units) units.value = sub.unitWeight || 1;
       document.getElementById('singleDeleteBtn').style.display = 'inline-flex';
       document.getElementById('singleModal').classList.add('open');
     }
@@ -1541,6 +1776,11 @@ Created ${newSubjects.length} customized subjects for you.`);
       const category = document.getElementById('singleCategory').value;
       const attended = Math.max(0, Math.min(2000, parseInt(document.getElementById('singleAttended').value) || 0));
       const total = Math.max(attended, Math.min(2000, parseInt(document.getElementById('singleTotal').value) || 0));
+      const C = window.AttendifyCalc;
+      const unitsInput = document.getElementById('singleUnits');
+      const unitWeight = C && C.clampUnits
+        ? C.clampUnits(unitsInput && unitsInput.value, 1)
+        : Math.max(0.5, Math.min(24, Number(unitsInput && unitsInput.value) || 1));
 
       if (id) {
         const sub = appState.subjects.find(s => s.id === id);
@@ -1549,6 +1789,7 @@ Created ${newSubjects.length} customized subjects for you.`);
           sub.category = category;
           sub.attended = attended;
           sub.total = total;
+          sub.unitWeight = unitWeight;
         }
       } else {
         appState.subjects.push({
@@ -1557,7 +1798,8 @@ Created ${newSubjects.length} customized subjects for you.`);
           category,
           attended,
           total,
-          target: appState.globalTarget
+          target: appState.globalTarget,
+          unitWeight
         });
       }
 
@@ -1622,8 +1864,9 @@ Created ${newSubjects.length} customized subjects for you.`);
       appState.subjects.forEach(sub => {
         const opt = document.createElement('option');
         opt.value = sub.id;
-        const pct = sub.total > 0 ? `${((sub.attended / sub.total) * 100).toFixed(1)}%` : '--%';
-        opt.textContent = `${sub.name} (${sub.attended}/${sub.total} · ${pct})`;
+        const st = calcStats(sub);
+        const pct = st.hasData ? `${st.percentage}%` : '--%';
+        opt.textContent = `${sub.name} (${st.attended}/${st.total} units · ${pct})`;
         sel.appendChild(opt);
       });
 
@@ -1681,10 +1924,20 @@ Created ${newSubjects.length} customized subjects for you.`);
 
       const addAtt = Math.max(0, Math.min(500, parseInt(attInp.value, 10) || 0));
       const addBunk = Math.max(0, Math.min(500, parseInt(bunkInp.value, 10) || 0));
-
-      const newAtt = sub.attended + addAtt;
-      const newTot = sub.total + addAtt + addBunk;
+      const C = window.AttendifyCalc;
       const target = sub.target || appState.globalTarget || 75;
+
+      // One authoritative weighted projection. `addAtt`/`addBunk` are class
+      // counts; `C.project` converts them using the subject's credit weight.
+      const projection = C.project(sub, {
+        attend: addAtt,
+        miss: addBunk,
+        policy: attendancePolicy()
+      }, target);
+      const newAtt = projection.attended;
+      const newTot = projection.total;
+      const pctNum = projection.pctNum;
+      const pctStr = projection.percentage;
 
       if (newTot === 0) {
         numEl.textContent = '--%';
@@ -1693,9 +1946,6 @@ Created ${newSubjects.length} customized subjects for you.`);
         resText.textContent = 'Increase Attend Next or Bunk Next above 0 to preview projected attendance.';
         return;
       }
-
-      const pctNum = (newAtt / newTot) * 100;
-      const pctStr = pctNum.toFixed(1);
 
       numEl.textContent = `${pctStr}%`;
       numEl.style.color = pctNum < target ? 'var(--danger)' : 'var(--success)';
@@ -1706,28 +1956,76 @@ Created ${newSubjects.length} customized subjects for you.`);
 
       if (pctNum < target) {
         const gap = (target - pctNum).toFixed(1);
-        const needMore = target < 100
-          ? Math.max(1, Math.ceil(((target * newTot) - (100 * newAtt)) / (100 - target)))
-          : null;
+        const needMore = projection.neededAfter;
         pillWrap.innerHTML = `<span class="criteria-pill pill-short">${statusPillIcon('short')} Below target · Short by ${gap}%</span>`;
         resText.innerHTML = `${deltaText} <strong>Target not achieved</strong> (${target}%).${needMore !== null ? ` You would still need <strong>${needMore}</strong> consecutive present ${needMore === 1 ? 'class' : 'classes'}.` : ''}`;
       } else {
         const surplus = (pctNum - target).toFixed(1);
-        const safeBunks = target > 0 ? Math.max(0, Math.floor((100 * newAtt) / target) - newTot) : 0;
+        const safeBunks = projection.safeBunksAfter;
         pillWrap.innerHTML = `<span class="criteria-pill pill-safe">${statusPillIcon('safe')} Target achieved · +${surplus}%</span>`;
         resText.innerHTML = `${deltaText} <strong>Meets ${target}% target</strong> with room to miss <strong>${safeBunks}</strong> more ${safeBunks === 1 ? 'class' : 'classes'}.`;
       }
     }
 
     // 16. TAB SWITCHER
-    function switchTab(tab) {
-      appState.activeTab = tab;
+    function isScheduleTab(tab) {
+      return tab === 'calendar' || tab === 'timetable';
+    }
+
+    function setNavActive(viewTab) {
       document.querySelectorAll('.nav-item').forEach((btn) => {
-        const isActive = btn.getAttribute('data-tab') === tab;
+        const navTab = btn.getAttribute('data-tab');
+        const isActive = navTab === viewTab ||
+          (navTab === 'schedule' && isScheduleTab(viewTab));
         btn.classList.toggle('active', isActive);
         if (isActive) btn.setAttribute('aria-current', 'page');
         else btn.removeAttribute('aria-current');
       });
+      document.querySelectorAll('[data-action="openScheduleMode"]').forEach((btn) => {
+        const mode = btn.getAttribute('data-mode');
+        const active = (mode === 'calendar' && viewTab === 'calendar') ||
+          (mode === 'timetable' && viewTab === 'timetable');
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+    }
+
+    function openMoreSheet() {
+      const sheet = document.getElementById('moreSheet');
+      if (!sheet) return;
+      document.querySelectorAll('.nav-item').forEach((btn) => {
+        const active = btn.getAttribute('data-tab') === 'more';
+        btn.classList.toggle('active', active);
+        if (active) btn.setAttribute('aria-current', 'page');
+        else btn.removeAttribute('aria-current');
+      });
+      sheet.classList.add('open');
+      const first = sheet.querySelector('button');
+      if (first) setTimeout(() => first.focus(), 80);
+    }
+
+    function closeMoreSheet() {
+      const sheet = document.getElementById('moreSheet');
+      if (sheet) sheet.classList.remove('open');
+      setNavActive(appState.activeTab || 'dashboard');
+    }
+
+    function switchTab(tab) {
+      if (tab === 'more') {
+        openMoreSheet();
+        return;
+      }
+      // Any real destination chosen from the More sheet closes it first.
+      const sheet = document.getElementById('moreSheet');
+      if (sheet) sheet.classList.remove('open');
+      if (tab === 'schedule') {
+        tab = appState.scheduleMode === 'timetable' ? 'timetable' : 'calendar';
+      }
+      if (isScheduleTab(tab)) {
+        appState.scheduleMode = tab === 'timetable' ? 'timetable' : 'calendar';
+      }
+      appState.activeTab = tab;
+      setNavActive(tab);
 
       document.querySelectorAll('.view-content').forEach(view => view.classList.remove('active'));
       // Dashboard and Subjects share one legacy view; both are real nav entries
@@ -1758,6 +2056,9 @@ Created ${newSubjects.length} customized subjects for you.`);
       if (window.AttendifyFeatures && typeof window.AttendifyFeatures.onTab === 'function') {
         window.AttendifyFeatures.onTab(tab);
       }
+      if (window.AttendifyPhase20 && typeof window.AttendifyPhase20.onTab === 'function') {
+        window.AttendifyPhase20.onTab(tab);
+      }
 
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
@@ -1767,9 +2068,14 @@ Created ${newSubjects.length} customized subjects for you.`);
       const nowStr = getTodayDateStr();
       const exportPayload = {
         app: 'Attendify',
-        version: '2.2.0',
+        version: '3.0.0',
+        schemaVersion: appState.schemaVersion || 20,
         exportDate: new Date().toISOString(),
         globalTarget: appState.globalTarget,
+        attendancePolicy: appState.attendancePolicy || {},
+        onboardingVersion: appState.onboardingVersion || 0,
+        onboardingCompletedAt: appState.onboardingCompletedAt || '',
+        dataRevision: appState.dataRevision || 0,
         activeTheme: appState.activeTheme,
         themeMode: appState.themeMode,
         privacyMode: appState.privacyMode,
@@ -2151,6 +2457,8 @@ Created ${newSubjects.length} customized subjects for you.`);
     let syncDebounceTimer = null;
 
     function queueCloudSync() {
+      if (isDemoMode()) return;
+      if (appState.cloudSyncEnabled === false) return;
       if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
       syncDebounceTimer = setTimeout(() => {
         // A completed push may contain a snapshot from before the latest edit.
@@ -2165,28 +2473,24 @@ Created ${newSubjects.length} customized subjects for you.`);
     let isSyncInFlight = false;
     let lastSyncState = 'idle';
 
-    // Kept per tab. A different tab can update localStorage while this tab still has stale data.
-    let cloudBaseline;
+    function validCloudRevision(revision) {
+      return typeof revision === 'string' && /^[a-f0-9]{64}$/.test(revision);
+    }
+
     function cloudRevisionFor(syncCode) {
-      return cloudBaseline?.code === syncCode ? cloudBaseline.revision : undefined;
+      const baseline = appState.cloudBaseline;
+      return baseline?.code === syncCode ? baseline.revision : undefined;
     }
 
     function rememberCloudRevision(code, revision) {
-      if (typeof revision === 'string' && /^[a-f0-9]{64}$/.test(revision)) {
-        cloudBaseline = { code, revision };
+      if (appState.syncCode === code && validCloudRevision(revision)) {
+        appState.cloudBaseline = { code, revision };
       }
     }
 
-    async function resolveCloudRevision(syncCode, authToken) {
-      const response = await syncApiRequest('/pull', { sync_code: syncCode, auth_token: authToken });
-      if (response.status === 404) return null;
-      if (!response.ok) throw new Error('Could not obtain current cloud revision');
-      const cloud = await response.json();
-      rememberCloudRevision(syncCode, cloud.revision);
-      return typeof cloud.revision === 'string' ? cloud.revision : null;
-    }
-
     async function syncToCloudStorage(expectedRevision) {
+      // Phase 20 isolated demo data is never eligible for cloud sync.
+      if (isDemoMode()) return { ok: false, demo: true, error: 'Demo mode never touches cloud storage.' };
       if (isSyncInFlight) return { ok: false, busy: true };
       isSyncInFlight = true;
       lastSyncState = 'syncing';
@@ -2203,6 +2507,11 @@ Created ${newSubjects.length} customized subjects for you.`);
         auth_token: appState.syncAuthKey,
         expected_revision: expectedRevision,
         data: {
+          schemaVersion: appState.schemaVersion || 20,
+          attendancePolicy: appState.attendancePolicy || {},
+          onboardingVersion: appState.onboardingVersion || 0,
+          onboardingCompletedAt: appState.onboardingCompletedAt || '',
+          dataRevision: appState.dataRevision || 0,
           studentName: appState.studentName || '',
           accountEmail: appState.accountEmail || '',
           subjects: appState.subjects || [],
@@ -2216,6 +2525,7 @@ Created ${newSubjects.length} customized subjects for you.`);
           notifPrefs: appState.notifPrefs || {},
           notifications: appState.notifications || [],
           simScenarios: appState.simScenarios || [],
+          scheduleMode: appState.scheduleMode || 'calendar',
           localUpdatedAt: appState.localUpdatedAt || 0,
           device: getDeviceProfile(),
           lastUpdated: new Date().toISOString()
@@ -2224,7 +2534,11 @@ Created ${newSubjects.length} customized subjects for you.`);
 
       try {
         if (payload.expected_revision === undefined) {
-          payload.expected_revision = await resolveCloudRevision(payload.sync_code, payload.auth_token);
+          // Even before the offline guard installs, only create a confirmed missing record.
+          const check = await syncApiRequest('/pull', { sync_code: payload.sync_code, auth_token: payload.auth_token });
+          if (!check.ok && check.status !== 404) throw new Error('Could not check current cloud revision');
+          if (check.status !== 404 || (await check.json()).revision !== null) return { ok: false, conflict: true };
+          payload.expected_revision = null;
         }
         const fingerprint = window.AttendifyCalc.fingerprintState(structuredClone(payload.data));
         const response = await syncApiRequest('/push', payload);
@@ -2257,7 +2571,16 @@ Created ${newSubjects.length} customized subjects for you.`);
           console.warn('Cloud sync response error:', response.status, errData);
           if (statusEl) statusEl.innerHTML = '<span style="color:var(--text-dim);">Local</span>';
           updateCloudStatusUI();
-          return { ok: false, error: errData.error || `Server error (${response.status})` };
+          const updateRequired = response.status === 428;
+          const retryable = !(updateRequired || response.status === 400);
+          return {
+            ok: false,
+            status: response.status,
+            error: errData.error || `Server error (${response.status})`,
+            updateRequired,
+            retryable,
+            localPreserved: true
+          };
         }
       } catch (err) {
         lastSyncState = (typeof navigator !== 'undefined' && navigator.onLine === false) ? 'offline' : 'error';
@@ -2604,6 +2927,7 @@ Save this code to restore your courses on another phone or computer!`);
     }
 
     async function adoptAccountSession(data, restoreCloud) {
+      delete appState.cloudBaseline;
       appState.accountEmail = data.email || '';
       appState.authChoice = 'account';
       closeAuthGate();
@@ -2623,6 +2947,7 @@ Save this code to restore your courses on another phone or computer!`);
           });
           if (response.ok) {
             const cloudJson = await response.json();
+            if (appState.syncCode !== data.sync_code || appState.syncAuthKey !== data.auth_token) return;
             if (cloudJson.data) {
               const restored = validateAndSanitizeState(cloudJson.data);
               restored.accountEmail = appState.accountEmail;
@@ -2709,6 +3034,7 @@ Save this code to restore your courses on another phone or computer!`);
 
     function signOut() {
       if (!confirm('Sign out of your Attendify account? Your records stay on this device.')) return;
+      delete appState.cloudBaseline;
       appState.accountEmail = '';
       appState.authChoice = '';
       appState.lastSyncedAt = null;
@@ -2722,8 +3048,8 @@ Save this code to restore your courses on another phone or computer!`);
       });
       saveStateOnly();
       renderApp();
+      closeAccountModal();
       setAccountMessage('Signed out. Choose how to continue.', 'success');
-      setTimeout(openAuthGate, 150);
     }
 
     function openEditNameModal() {
@@ -2755,7 +3081,7 @@ Save this code to restore your courses on another phone or computer!`);
             window.location.reload();
           });
         }
-        navigator.serviceWorker.register('./sw.js?v=20261130r21', { updateViaCache: 'none' })
+navigator.serviceWorker.register('./sw.js?v=20261202p19route2', { updateViaCache: 'none' })
           .then((reg) => {
             if (reg && typeof reg.update === 'function') reg.update().catch(() => {});
           })
@@ -2982,6 +3308,21 @@ Save this code to restore your courses on another phone or computer!`);
         case 'switchTab':
           switchTab(el.getAttribute('data-tab'));
           break;
+        case 'openMoreSheet':
+          openMoreSheet();
+          break;
+        case 'closeMoreSheet':
+          closeMoreSheet();
+          break;
+        case 'openScheduleMode':
+          switchTab(el.getAttribute('data-mode') === 'timetable' ? 'timetable' : 'calendar');
+          break;
+        case 'undoLastAttendance':
+          undoLastAttendance();
+          break;
+        case 'dismissUndoBar':
+          hideUndoBar();
+          break;
       }
     });
 
@@ -3061,6 +3402,44 @@ Save this code to restore your courses on another phone or computer!`);
       updateCloudStatusUI();
     });
 
+    // Public bridge used by phase20.js (demo mode, onboarding, policy UI)
+    // and by tests. The app remains the single owner of the live state.
+    window.AttendifyApp = {
+      getState: () => appState,
+      isDemoMode,
+      replaceState(next) {
+        appState = validateAndSanitizeState(next || {});
+        if (!appState.syncCode) appState.syncCode = generateSyncCode();
+        if (!appState.syncAuthKey) appState.syncAuthKey = generateAuthToken();
+        applyThemeUI(appState.activeTheme || 'graphite');
+        applyPrivacyModeUI();
+        renderApp();
+        renderCalendar();
+      },
+      reloadRealState() {
+        appState = loadState();
+        applyThemeUI(appState.activeTheme || 'graphite');
+        applyPrivacyModeUI();
+        renderApp();
+        renderCalendar();
+      },
+      saveState,
+      saveStateOnly,
+      renderApp,
+      switchTab,
+      openMoreSheet,
+      closeMoreSheet,
+      openSetupModal,
+      openAuthGate,
+      closeAuthGate,
+      openAccountModal,
+      recordAttendanceEntry,
+      undoLastAttendance,
+      hideUndoBar,
+      attendancePolicy,
+      updateNotificationBell
+    };
+
     // Initialize application on DOM ready
     document.addEventListener('DOMContentLoaded', () => {
       const now = new Date();
@@ -3084,21 +3463,28 @@ Save this code to restore your courses on another phone or computer!`);
 
       // First launch requires an explicit choice: account or guest.
       // The setup wizard only opens after that choice has been made.
-      if (needsAuthGate()) {
+      // Phase 20 owns the premium welcome + isolated demo hand-off.
+      const p20 = window.AttendifyPhase20;
+      if (p20 && typeof p20.shouldBlockFirstRun === 'function' && p20.shouldBlockFirstRun()) {
+        if (typeof p20.showWelcome === 'function') p20.showWelcome();
+      } else if (needsAuthGate() && !isDemoMode()) {
         setTimeout(openAuthGate, 150);
-      } else {
+      } else if (!isDemoMode()) {
         openSetupIfNeeded();
       }
+
+      updateNotificationBell();
 
       // Initial cloud sync if enabled — only once the student has real data,
       // otherwise every first-time visitor creates an empty cloud record.
       if (
+        !isDemoMode() &&
         navigator.onLine &&
         appState.cloudSyncEnabled &&
         appState.isSetupCompleted &&
         Array.isArray(appState.subjects) &&
         appState.subjects.length > 0
       ) {
-        setTimeout(syncToCloudStorage, 1200);
+        setTimeout(() => syncToCloudStorage(), 1200);
       }
     });

@@ -24,7 +24,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
 
-  <link rel="stylesheet" href="timetable-scanner.css?v=17">
+  <link rel="stylesheet" href="timetable-scanner.css?v=20">
   <style>
     /* =====================================================================
        ATTENDIFY DESIGN SYSTEM — UNIFIED TOKENS, LAYOUT & COMPONENTS
@@ -619,7 +619,7 @@
     }
     .nav-inner {
       display: grid;
-      grid-template-columns: repeat(8, minmax(0, 1fr));
+      grid-template-columns: repeat(5, minmax(0, 1fr));
       gap: 2px;
     }
     .bottom-nav .nav-item { padding: 6px 1px; }
@@ -2463,6 +2463,195 @@
         transition-duration: 0.01ms !important;
       }
     }
+    /* ---- Phase 20: onboarding, demo, schedule, policy ---- */
+    .notif-bell-btn { position: relative; }
+    .notif-badge {
+      position: absolute;
+      top: -5px;
+      right: -5px;
+      min-width: 17px;
+      height: 17px;
+      padding: 0 4px;
+      border-radius: 999px;
+      background: var(--danger);
+      color: #fff;
+      font-size: 9.5px;
+      font-weight: 800;
+      line-height: 17px;
+      text-align: center;
+      box-shadow: 0 0 0 2px var(--bg-surface);
+    }
+    .notif-bell-btn.has-unread svg { animation: p20-bell 2.2s ease-in-out infinite; }
+    @keyframes p20-bell {
+      0%, 82%, 100% { transform: rotate(0deg); }
+      86% { transform: rotate(9deg); }
+      90% { transform: rotate(-7deg); }
+      94% { transform: rotate(4deg); }
+    }
+    .segmented-control {
+      display: inline-flex;
+      align-self: flex-start;
+      gap: 3px;
+      padding: 3px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+    }
+    .segmented-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: var(--font);
+      font-size: 12px;
+      font-weight: 700;
+      padding: 7px 16px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.16s ease, color 0.16s ease;
+    }
+    .segmented-btn.active { background: var(--brand); color: var(--on-brand); }
+    .segmented-btn:hover { color: var(--text-strong); }
+    .segmented-btn.active:hover { color: var(--on-brand); }
+
+    .welcome-screen {
+      position: fixed;
+      inset: 0;
+      z-index: 320;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: calc(20px + var(--safe-top)) 18px calc(20px + var(--safe-bottom));
+      background:
+        radial-gradient(900px 520px at 18% 8%, rgba(91, 140, 255, 0.26), transparent 62%),
+        radial-gradient(760px 480px at 88% 92%, rgba(62, 207, 142, 0.18), transparent 60%),
+        var(--bg-body);
+      overflow-y: auto;
+    }
+    .welcome-screen[hidden] { display: none !important; }
+    .welcome-card {
+      width: 100%;
+      max-width: 460px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 26px;
+      padding: 26px 22px 22px;
+      box-shadow: 0 30px 90px rgba(0, 0, 0, 0.38);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      animation: p20-rise 0.45s cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+    @keyframes p20-rise {
+      from { opacity: 0; transform: translateY(22px) scale(0.98); }
+      to { opacity: 1; transform: none; }
+    }
+    .welcome-logo {
+      width: 54px;
+      height: 54px;
+      border-radius: 16px;
+      display: grid;
+      place-items: center;
+      background: var(--brand-gradient);
+      color: var(--on-brand);
+      box-shadow: 0 12px 30px rgba(91, 140, 255, 0.32);
+    }
+    .welcome-title { font-size: 26px; font-weight: 800; letter-spacing: -0.035em; line-height: 1.12; color: var(--text-strong); }
+    .welcome-copy { margin: 0; font-size: 13.5px; line-height: 1.55; color: var(--text-muted); }
+    .welcome-points { display: flex; flex-direction: column; gap: 9px; margin: 2px 0; }
+    .welcome-point { display: flex; gap: 10px; align-items: flex-start; font-size: 12.5px; color: var(--text-muted); line-height: 1.45; }
+    .welcome-point strong { color: var(--text-strong); }
+    .welcome-check {
+      flex: 0 0 20px;
+      width: 20px;
+      height: 20px;
+      border-radius: 7px;
+      display: grid;
+      place-items: center;
+      background: rgba(62, 207, 142, 0.16);
+      color: var(--success-text);
+      font-size: 11px;
+      font-weight: 800;
+    }
+    .welcome-actions { display: flex; flex-direction: column; gap: 9px; margin-top: 2px; }
+    .welcome-actions .btn-primary { width: 100%; height: 46px; font-size: 14px; }
+    .welcome-actions .icon-btn { width: 100%; height: 44px; justify-content: center; font-size: 13px; }
+    .welcome-foot { font-size: 10.5px; color: var(--text-dim); text-align: center; line-height: 1.45; }
+
+    .demo-banner {
+      position: sticky;
+      top: 0;
+      z-index: 90;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 14px;
+      background: linear-gradient(90deg, rgba(245, 165, 36, 0.18), rgba(181, 123, 255, 0.16));
+      border-bottom: 1px solid rgba(245, 165, 36, 0.32);
+      backdrop-filter: blur(10px);
+      font-size: 12px;
+      color: var(--text-strong);
+    }
+    .demo-banner[hidden] { display: none !important; }
+    .demo-banner-dot { width: 8px; height: 8px; border-radius: 999px; background: var(--warning, #f5a524); flex: 0 0 8px; }
+    .demo-banner-text { flex: 1; min-width: 0; }
+    .demo-banner button { flex-shrink: 0; }
+
+    .attendance-undo-bar {
+      position: fixed;
+      left: 50%;
+      bottom: calc(86px + var(--safe-bottom));
+      transform: translate(-50%, 12px);
+      z-index: 210;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      max-width: calc(100vw - 28px);
+      padding: 9px 10px 9px 14px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-accent);
+      border-radius: 999px;
+      box-shadow: var(--shadow-card);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+      font-size: 12px;
+      color: var(--text);
+    }
+    .attendance-undo-bar.is-visible { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+    .attendance-undo-bar[hidden] { display: none !important; }
+    .attendance-undo-bar button { height: 30px; padding: 0 12px; font-size: 11.5px; }
+
+    .more-sheet-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+    .more-tile {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 4px;
+      padding: 14px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text);
+      text-align: left;
+      cursor: pointer;
+      font-family: var(--font);
+    }
+    .more-tile:hover { border-color: var(--border-accent); background: var(--bg-card-hover); }
+    .more-tile strong { font-size: 13px; color: var(--text-strong); }
+    .more-tile span { font-size: 11px; color: var(--text-muted); line-height: 1.35; }
+    .more-tile svg { width: 20px; height: 20px; color: var(--brand); margin-bottom: 3px; }
+
+    .policy-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+    .policy-grid .form-group { margin: 0; }
+    .policy-note { font-size: 11.5px; color: var(--text-muted); line-height: 1.5; margin: 0; }
+    @media (max-width: 520px) {
+      .policy-grid { grid-template-columns: minmax(0, 1fr); }
+      .more-sheet-grid { grid-template-columns: minmax(0, 1fr); }
+      .welcome-title { font-size: 23px; }
+    }
+    @media (min-width: 1024px) {
+      .demo-banner { border-radius: 0; }
+    }
   </style>
 </head>
 <body>
@@ -2581,6 +2770,13 @@
 
     <div class="app-main">
 
+      <!-- DEMO MODE BANNER (isolated sample data) -->
+      <div class="demo-banner" id="demoBanner" role="status" aria-live="polite" hidden>
+        <span class="demo-banner-dot" aria-hidden="true"></span>
+        <span class="demo-banner-text" id="demoBannerText">Demo mode - explore freely. Your real attendance is untouched and nothing is synced.</span>
+        <button type="button" class="icon-btn" style="height:30px; padding:0 11px; font-size:11.5px;" data-action="p20ExitDemo">Exit demo</button>
+      </div>
+
       <!-- TOP HEADER -->
       <header class="header">
         <div class="header-brand">
@@ -2619,6 +2815,14 @@
               <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"></path>
               <circle cx="12" cy="12" r="3"></circle>
             </svg>
+          </button>
+          <!-- NOTIFICATION BELL WITH UNREAD INDICATOR -->
+          <button type="button" class="icon-btn notif-bell-btn" id="headerNotifBell" data-action="switchTab" data-tab="notifications" title="Notifications" aria-label="Notifications">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"></path>
+              <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+            </svg>
+            <span class="notif-badge" id="headerNotifBadge" hidden>0</span>
           </button>
           <!-- ACCOUNT / SETTINGS -->
           <button type="button" class="icon-btn avatar-btn" id="headerAccountBtn" data-action="switchTab" data-tab="settings" title="Account and settings" aria-label="Open account and settings">
@@ -2806,10 +3010,15 @@
 
       <div class="page-heading">
         <div>
-          <p class="eyebrow">Calendar</p>
+          <p class="eyebrow">Schedule</p>
           <h2 class="page-title">Attendance calendar</h2>
           <p class="page-sub">Tap any date to review or log attendance for that day.</p>
         </div>
+      </div>
+
+      <div class="segmented-control" role="group" aria-label="Schedule view">
+        <button type="button" class="segmented-btn active" data-action="openScheduleMode" data-mode="calendar" aria-pressed="true">Attendance</button>
+        <button type="button" class="segmented-btn" data-action="openScheduleMode" data-mode="timetable" aria-pressed="false">Timetable</button>
       </div>
 
       <div class="cal-layout">
@@ -3092,7 +3301,7 @@
 
       <div class="page-heading">
         <div>
-          <p class="eyebrow">Timetable</p>
+          <p class="eyebrow">Schedule</p>
           <h2 class="page-title">Weekly timetable</h2>
           <p class="page-sub">Add your weekly classes, then mark today&rsquo;s attendance in one tap.</p>
         </div>
@@ -3102,6 +3311,11 @@
         <button id="ttScanOpen" type="button" class="btn-quiet" hidden>Scan timetable</button>
         <button id="ttScanUndo" type="button" class="btn-quiet" hidden>Undo timetable import</button>
         <span id="ttScanOutcome" role="status"></span>
+      </div>
+
+      <div class="segmented-control" role="group" aria-label="Schedule view">
+        <button type="button" class="segmented-btn" data-action="openScheduleMode" data-mode="calendar" aria-pressed="false">Attendance</button>
+        <button type="button" class="segmented-btn active" data-action="openScheduleMode" data-mode="timetable" aria-pressed="true">Timetable</button>
       </div>
 
       <div id="ttEmpty" class="subjects-empty-state" style="display:none;" role="region" aria-label="No subjects for the timetable">
@@ -3641,6 +3855,85 @@
           </div>
         </div>
 
+        <!-- 5b. ATTENDANCE POLICY (Phase 20) -->
+        <div class="settings-card" id="attendancePolicyCard">
+          <div class="settings-card-head">
+            <div class="settings-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3 8-8"></path><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"></path></svg>
+            </div>
+            <div class="settings-head-copy">
+              <h2>Attendance policy</h2>
+              <p>Decide how leave, on-duty and cancelled classes count. Applied to future marks only.</p>
+            </div>
+            <span class="criteria-pill pill-neutral">Weighted</span>
+          </div>
+
+          <div class="policy-grid">
+            <div class="form-group">
+              <label class="form-lbl" for="policyMedical">Medical leave</label>
+              <select id="policyMedical" class="form-sel">
+                <option value="excluded">Do not count</option>
+                <option value="present">Count as present</option>
+                <option value="absent">Count as absent</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-lbl" for="policyOD">On duty (OD)</label>
+              <select id="policyOD" class="form-sel">
+                <option value="excluded">Do not count</option>
+                <option value="present">Count as present</option>
+                <option value="absent">Count as absent</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-lbl" for="policyExcused">Excused</label>
+              <select id="policyExcused" class="form-sel">
+                <option value="excluded">Do not count</option>
+                <option value="present">Count as present</option>
+                <option value="absent">Count as absent</option>
+              </select>
+            </div>
+          </div>
+
+          <label class="check-row"><input type="checkbox" id="policyDuration"> Weight sessions by class duration (minutes) instead of fixed units</label>
+
+          <div class="settings-row" style="align-items:flex-start;">
+            <div style="min-width:0;">
+              <div class="settings-row-label">Default credit units by category</div>
+              <div class="settings-row-sub">A 2-credit class counts twice in the weighted percentage.</div>
+            </div>
+          </div>
+          <div class="policy-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));">
+            <div class="form-group">
+              <label class="form-lbl" for="policyUnits_theory">Theory</label>
+              <input type="number" id="policyUnits_theory" class="form-inp" min="0.5" max="24" step="0.5" value="1">
+            </div>
+            <div class="form-group">
+              <label class="form-lbl" for="policyUnits_lab">Lab</label>
+              <input type="number" id="policyUnits_lab" class="form-inp" min="0.5" max="24" step="0.5" value="1">
+            </div>
+            <div class="form-group">
+              <label class="form-lbl" for="policyUnits_tutorial">Tutorial</label>
+              <input type="number" id="policyUnits_tutorial" class="form-inp" min="0.5" max="24" step="0.5" value="1">
+            </div>
+            <div class="form-group">
+              <label class="form-lbl" for="policyUnits_other">Other</label>
+              <input type="number" id="policyUnits_other" class="form-inp" min="0.5" max="24" step="0.5" value="1">
+            </div>
+            <div class="form-group">
+              <label class="form-lbl" for="policyUnits_elective">Elective</label>
+              <input type="number" id="policyUnits_elective" class="form-inp" min="0.5" max="24" step="0.5" value="1">
+            </div>
+          </div>
+
+          <p class="policy-note" id="policySummary">Changes apply to future marks only. Existing records never change retroactively.</p>
+
+          <div style="display:flex; gap:8px;">
+            <button type="button" class="btn-primary" style="flex:1; height:40px; font-size:12.5px;" data-action="p20ApplyPolicy">Save policy</button>
+            <button type="button" class="btn-quiet" style="flex:1; height:40px; font-size:12.5px;" data-action="p20ResetPolicy">Reset defaults</button>
+          </div>
+        </div>
+
         <!-- 6. ABOUT ATTENDIFY -->
         <div class="settings-card">
           <div class="settings-card-head">
@@ -3682,11 +3975,60 @@
     </div><!-- /.app-main -->
   </div><!-- /.app-shell -->
 
-  <!-- BOTTOM NAVIGATION BAR (all eight compact destinations) -->
+  <!-- MORE SHEET (Phase 20 secondary destinations) -->
+  <div id="moreSheet" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="moreSheetTitle">
+    <div class="modal-sheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-title">
+        <span id="moreSheetTitle">More</span>
+        <button type="button" class="close-btn" data-action="closeMoreSheet" aria-label="Close">&times;</button>
+      </div>
+      <p style="font-size:12px; color:var(--text-muted); line-height:1.5; margin:0;">
+        Analytics, timetable, notifications, settings, semester setup and sync all live here.
+      </p>
+
+      <div class="more-sheet-grid">
+        <button type="button" class="more-tile" data-action="switchTab" data-tab="analytics">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"></path><path d="M7 15l4-5 3 3 5-7"></path></svg>
+          <strong>Analytics</strong>
+          <span>Trends, range report and CSV export</span>
+        </button>
+        <button type="button" class="more-tile" data-action="switchTab" data-tab="timetable">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"></rect><path d="M16 2v4M8 2v4M3 10h18"></path></svg>
+          <strong>Timetable</strong>
+          <span>Weekly classes and dated sessions</span>
+        </button>
+        <button type="button" class="more-tile" data-action="switchTab" data-tab="notifications">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
+          <strong>Notifications</strong>
+          <span>Alerts, reminders and unread history</span>
+        </button>
+        <button type="button" class="more-tile" data-action="switchTab" data-tab="settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.14.37.47.64.87.74H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"></path></svg>
+          <strong>Settings</strong>
+          <span>Target, theme, policy and privacy</span>
+        </button>
+        <button type="button" class="more-tile" data-action="openSetupModal">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>
+          <strong>Semester setup</strong>
+          <span>Add or edit subjects and credit units</span>
+        </button>
+        <button type="button" class="more-tile" data-action="openAccountModal">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
+          <strong>Account</strong>
+          <span>Sign in, sign out or create an account</span>
+        </button>
+      </div>
+
+      <button type="button" class="btn-quiet" style="width:100%; height:42px; margin-top:10px;" data-action="closeMoreSheet">Close</button>
+    </div>
+  </div>
+
+  <!-- BOTTOM NAVIGATION BAR (Phase 20: five primary destinations) -->
   <nav class="bottom-nav" aria-label="Mobile navigation">
     <div class="nav-inner">
-      <button type="button" class="nav-item active" data-action="switchTab" data-tab="dashboard" aria-current="page" aria-label="Dashboard">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <button type="button" class="nav-item active" data-action="switchTab" data-tab="dashboard" aria-current="page" aria-label="Home">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1-2.5-2.5Z"></path>
           <path d="M6 2v20"></path>
         </svg>
@@ -3694,7 +4036,7 @@
       </button>
 
       <button type="button" class="nav-item" data-action="switchTab" data-tab="subjects" aria-label="Subjects">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
           <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
           <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
@@ -3703,58 +4045,30 @@
         <span>Subjects</span>
       </button>
 
-      <button type="button" class="nav-item" data-action="switchTab" data-tab="calendar" aria-label="Calendar">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
-          <line x1="16" y1="2" x2="16" y2="6"></line>
-          <line x1="8" y1="2" x2="8" y2="6"></line>
-          <line x1="3" y1="10" x2="21" y2="10"></line>
+      <button type="button" class="nav-item" data-action="switchTab" data-tab="schedule" aria-label="Schedule">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="18" rx="2"></rect>
+          <path d="M16 2v4M8 2v4M3 10h18"></path>
+          <path d="M8 15h.01M12 15h.01M16 15h.01"></path>
         </svg>
-        <span>Cal</span>
+        <span>Schedule</span>
       </button>
 
       <button type="button" class="nav-item" data-action="switchTab" data-tab="calculator" aria-label="Simulator">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="4" y="2" width="16" height="20" rx="2"></rect>
-          <line x1="8" y1="6" x2="16" y2="6"></line>
-          <line x1="16" y1="14" x2="16" y2="18"></line>
-          <path d="M8 10h.01M12 10h.01M16 10h.01M8 14h.01M12 14h.01M8 18h.01M12 18h.01"></path>
+          <path d="M8 6h8M8 10h.01M12 10h.01M16 10h.01M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01M16 18h.01"></path>
         </svg>
-        <span>Sim</span>
+        <span>Simulator</span>
       </button>
 
-      <button type="button" class="nav-item" data-action="switchTab" data-tab="analytics" aria-label="Analytics">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M3 3v18h18"></path>
-          <rect x="7" y="12" width="3" height="6"></rect>
-          <rect x="12" y="8" width="3" height="10"></rect>
-          <rect x="17" y="4" width="3" height="14"></rect>
+      <button type="button" class="nav-item" data-action="switchTab" data-tab="more" aria-label="More">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="5" cy="12" r="1.4"></circle>
+          <circle cx="12" cy="12" r="1.4"></circle>
+          <circle cx="19" cy="12" r="1.4"></circle>
         </svg>
-        <span>Stats</span>
-      </button>
-
-      <button type="button" class="nav-item" data-action="switchTab" data-tab="timetable" aria-label="Timetable">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="12" cy="12" r="9"></circle>
-          <path d="M12 7v5l3 2"></path>
-        </svg>
-        <span>Time</span>
-      </button>
-
-      <button type="button" class="nav-item" data-action="switchTab" data-tab="notifications" aria-label="Notifications">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"></path>
-          <path d="M13.7 21a2 2 0 0 1-3.4 0"></path>
-        </svg>
-        <span>Alerts</span>
-      </button>
-
-      <button type="button" class="nav-item" data-action="switchTab" data-tab="settings" aria-label="Settings">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="12" cy="12" r="3"></circle>
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-        </svg>
-        <span>Settings</span>
+        <span>More</span>
       </button>
     </div>
   </nav>
@@ -3802,8 +4116,53 @@
     </div>
   </div>
 
+  <!-- ATTENDANCE UNDO BAR -->
+  <div class="attendance-undo-bar" id="attendanceUndoBar" role="status" aria-live="polite" hidden>
+    <span id="attendanceUndoText">Attendance updated.</span>
+    <button type="button" class="btn-primary" data-action="undoLastAttendance">Undo</button>
+    <button type="button" class="btn-quiet" data-action="dismissUndoBar">Dismiss</button>
+  </div>
+
   <!-- GLOBAL TOAST NOTIFICATIONS -->
   <div id="toastContainer" class="toast-container" aria-live="polite" aria-atomic="false"></div>
+
+  <!-- PHASE 20: PREMIUM FIRST-RUN WELCOME -->
+  <div class="welcome-screen" id="welcomeScreen" role="dialog" aria-modal="true" aria-labelledby="welcomeTitle" hidden>
+    <div class="welcome-card">
+      <div class="welcome-logo" aria-hidden="true">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0z"></path>
+          <path d="M22 10v6"></path>
+          <path d="M6 12.5V16a6 3 0 0 0 12 0v-3.5"></path>
+        </svg>
+      </div>
+      <div>
+        <h1 class="welcome-title" id="welcomeTitle">Know exactly where your attendance stands.</h1>
+        <p class="welcome-copy" style="margin-top:8px;">Weighted percentages, leave-aware policies and a simulator - all offline-first, no trackers.</p>
+      </div>
+
+      <div class="welcome-points">
+        <div class="welcome-point">
+          <span class="welcome-check" aria-hidden="true">1</span>
+          <span><strong>Set up in a minute.</strong> Add your subjects and current attendance totals.</span>
+        </div>
+        <div class="welcome-point">
+          <span class="welcome-check" aria-hidden="true">2</span>
+          <span><strong>Mark in one tap.</strong> Present, absent, medical, OD or cancelled - you choose what counts.</span>
+        </div>
+        <div class="welcome-point">
+          <span class="welcome-check" aria-hidden="true">3</span>
+          <span><strong>Try the demo first.</strong> Sample data in an isolated sandbox. Your real records stay untouched.</span>
+        </div>
+      </div>
+
+      <div class="welcome-actions">
+        <button type="button" class="btn-primary" data-action="p20StartOnboarding" data-welcome-primary>Get started</button>
+        <button type="button" class="icon-btn" data-action="p20EnterDemo">Explore demo mode</button>
+      </div>
+      <p class="welcome-foot">Demo changes never sync and never modify your real attendance state.</p>
+    </div>
+  </div>
 
   <!-- ONBOARDING / SEMESTER SETUP WIZARD -->
   <div id="setupModal" class="modal-backdrop" >
@@ -3913,6 +4272,12 @@
             <label class="form-lbl" for="singleTotal">Total Conducted</label>
             <input type="number" id="singleTotal" class="form-inp" value="0" min="0" max="2000" required>
           </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-lbl" for="singleUnits">Credit units per class (weight)</label>
+          <input type="number" id="singleUnits" class="form-inp" value="1" min="0.5" max="24" step="0.5">
+          <span style="font-size:11px; color:var(--text-dim); margin-top:3px; display:block;">1 keeps classic counting. A 2-credit class counts twice.</span>
         </div>
 
         <div style="display:flex; gap:10px; margin-top:8px;">
@@ -4224,27 +4589,67 @@
     <h2 id="ttScanTitle">Timetable scanner</h2>
     <p id="ttScanPrivacy"></p>
     <div class="tt-scan-upload">
-      <label>Choose timetable file
-        <input id="ttScanFile" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf" aria-describedby="ttScanLimit">
-      </label>
+      <div id="ttScanSources" class="tt-scan-source-grid" aria-label="Timetable source">
+        <button id="ttScanPhoto" type="button" class="btn-quiet">Scan Photo</button>
+        <button id="ttScanPdf" type="button" class="btn-quiet">Import PDF</button>
+        <button id="ttScanXlsx" type="button" class="btn-quiet">Import Excel</button>
+        <button id="ttScanCsv" type="button" class="btn-quiet">Import CSV</button>
+        <button id="ttScanJson" type="button" class="btn-quiet">Import JSON</button>
+      </div>
+      <input id="ttScanFile" type="file" hidden aria-label="Timetable file" aria-describedby="ttScanLimit">
+      <a href="timetable-template.xlsx" download>Download the standard Excel template</a>
+      <a href="timetable-template.csv" download>Download the CSV template</a>
       <label hidden>Take a photo
         <input id="ttScanCamera" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" aria-describedby="ttScanLimit">
       </label>
       <small id="ttScanLimit"></small>
       <div id="ttScanPreview"></div>
+      <details id="ttScanGrid" hidden>
+        <summary>Adjust photo grid</summary>
+        <p>Drag the boundary lines or enter their positions as percentages. Use one number for a straight line or two numbers separated by / for a slanted line.</p>
+        <button type="button" id="ttScanDetectGrid" class="btn-quiet">Detect boundaries</button>
+        <label>Horizontal boundaries <input id="ttScanGridRows" type="text" placeholder="25, 33, 41, 50"></label>
+        <label>Vertical boundaries <input id="ttScanGridCols" type="text" placeholder="2, 17, 30, 45"></label>
+        <label>Legend heading boundary, optional <input id="ttScanGridFooter" type="number" min="4" max="22"></label>
+        <canvas id="ttScanGridView" aria-label="Photo with grid boundary overlay"></canvas>
+        <button type="button" id="ttScanAdjusted" class="btn-primary">Scan adjusted grid</button>
+      </details>
     </div>
     <div class="tt-scan-actions">
       <button type="button" id="ttScanStart" class="btn-primary" disabled>Scan timetable</button>
-      <button type="button" id="ttScanAdd" class="btn-quiet">Enter a class manually</button>
+      <button type="button" id="ttScanAdd" class="btn-quiet">Enter Manually</button>
       <button type="button" id="ttScanCancel" class="btn-quiet">Cancel</button>
     </div>
     <progress id="ttScanProgress" aria-label="Scanning timetable" hidden></progress>
     <p id="ttScanStatus" role="status"></p>
+    <section id="ttImportMapping" aria-labelledby="ttImportMappingTitle" hidden>
+      <h2 id="ttImportMappingTitle" tabindex="-1">Map timetable data</h2>
+      <p>Choose a sheet role. For Excel grids, select Timetable grid and confirm the proposed block or enter its coordinates. A legend maps subject codes to names.</p>
+      <div id="ttImportSheets"></div>
+      <p id="ttImportMappingError" role="alert"></p>
+      <button type="button" id="ttImportReview" class="btn-primary">Review mapped rows</button>
+    </section>
+    <section id="ttScanAssist" aria-labelledby="ttScanAssistTitle" hidden>
+      <h2 id="ttScanAssistTitle" tabindex="-1"></h2>
+      <p id="ttScanAssistHelp"></p>
+      <div id="ttScanAssistFields"></div>
+      <p id="ttScanAssistError" role="alert"></p>
+      <div class="tt-scan-actions">
+        <button type="button" id="ttScanAssistConfirm" class="btn-primary">Confirm and continue</button>
+        <button type="button" id="ttScanAssistSkip" class="btn-quiet">Continue without applying</button>
+      </div>
+    </section>
     <section id="ttScanResults" aria-labelledby="ttScanReview" hidden>
       <h2 id="ttScanReview">Review weekly classes</h2>
       <div class="tt-scan-filters">
         <label>Section <select id="ttScanSection" class="form-inp"></select></label>
         <label>Batch <select id="ttScanBatch" class="form-inp"></select></label>
+      </div>
+      <div class="tt-scan-actions">
+        <button type="button" id="ttScanEditSubjects" class="btn-quiet" hidden>Confirm subjects</button>
+        <button type="button" id="ttImportRemap" class="btn-quiet" hidden>Change column mapping</button>
+        <button type="button" id="ttImportSelectComplete" class="btn-quiet" hidden>Select complete visible rows</button>
+        <button type="button" id="ttScanEditTimes" class="btn-quiet" hidden>Confirm time headers</button>
       </div>
       <div id="ttScanRows"></div>
       <div class="tt-scan-actions">
@@ -4260,10 +4665,12 @@
     </section>
   </dialog>
 
-  <script src="calc.js?v=20261130r20" defer></script>
-  <script src="app.js?v=20261130r21" defer></script>
-  <script src="offline.js?v=20261130r20" defer></script>
-  <script src="features.js?v=20261130r20" defer></script>
-  <script src="timetable-scanner.js?v=179" defer></script>
+  <script src="calc.js?v=20261202p20" defer></script>
+  <script src="phase20-core.js?v=20261202p20" defer></script>
+  <script src="app.js?v=20261202p19route3" defer></script>
+  <script src="offline.js?v=20261202p20" defer></script>
+  <script src="features.js?v=20261202p20" defer></script>
+  <script src="timetable-scanner.js?v=199" defer></script>
+  <script src="phase20.js?v=20261202p20" defer></script>
 </body>
 </html>

@@ -47,3 +47,43 @@
 .tt-scan-warning { grid-column: 1 / -1; color: var(--text-strong); font-size: .85rem; }
 #ttScanProgress { width: 100%; }
 @media (prefers-reduced-motion: reduce) { #ttScanProgress { display: none; } }
+
+
+#ttScanGrid label { display: block; margin-block: 8px; }
+#ttScanGrid label input { width: 100%; box-sizing: border-box; }
+#ttScanGridView { display: block; touch-action: none; max-width: 100%; height: auto; margin-block: 10px; }
+
+#ttScanAssistFields fieldset, .tt-scan-time-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 12px;
+  margin: 0 0 12px;
+}
+#ttScanAssistFields fieldset {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+}
+#ttScanAssistFields legend { padding: 0 4px; }
+#ttScanAssistFields label { display: grid; align-content: start; gap: 4px; min-width: 0; }
+#ttScanAssistFields input[type="checkbox"] { width: 20px; height: 20px; }
+#ttScanAssistFields .form-inp { box-sizing: border-box; width: 100%; }
+#ttScanAssistError { font-weight: 600; }
+
+.tt-scan-source-grid, .tt-import-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+  gap: 8px;
+}
+.tt-scan-source-grid button { min-height: 42px; text-align: left; }
+#ttImportSheets fieldset {
+  min-width: 0;
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.tt-import-columns label { display: grid; gap: 4px; min-width: 0; }
+.tt-import-columns .form-inp { min-width: 0; width: 100%; box-sizing: border-box; }
+#ttImportMappingError { font-weight: 600; }
